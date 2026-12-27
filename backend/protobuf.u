@@ -1,0 +1,113 @@
+-- The wire decoder consumes one whole, bounded datagram. All paths either
+-- consume a field or fail, including unknown fields of supported wire types.
+structural type Wire = Scalar Nat | Block Bytes | Fixed
+structural type Incident = Incident Text Text [Text]
+structural type Observation = Timing Text Text Nat | Error Text Text Incident
+
+require : Boolean -> Text ->{Exception} ()
+require ok reason = if ok then () else Exception.raiseGeneric reason ()
+
+required : Text -> Optional a ->{Exception} a
+required what = cases
+  Some a -> a
+  None -> Exception.raiseGeneric what ()
+
+readVar : Bytes ->{Exception} (Nat, Bytes)
+readVar input =
+  go pos acc =
+    octet = required "truncated varint" (Bytes.at pos input)
+    require ((pos < 9) || (octet <= 1)) "varint overflow"
+    next = acc + (Nat.shiftLeft (Nat.mod octet 128) (pos * 7))
+    if octet < 128 then (next, Bytes.drop (pos + 1) input)
+    else go (pos + 1) next
+  go 0 0
+
+wireFields : Bytes ->{Exception} [(Nat, Wire)]
+wireFields bytes =
+  walk rest fields =
+    if Bytes.size rest == 0 then fields
+    else
+      (tag, body) = readVar rest
+      n = tag / 8
+      require ((n > 0) && (n <= 536870911)) "invalid field number"
+      skip size =
+        require (size <= Bytes.size body) "truncated fixed field"
+        walk (Bytes.drop size body) (List.snoc fields (n, Fixed))
+      match Nat.mod tag 8 with
+        0 ->
+          (x, more) = readVar body
+          walk more (List.snoc fields (n, Scalar x))
+        1 -> skip 8
+        2 ->
+          (size, data) = readVar body
+          require (size <= Bytes.size data) "truncated bytes"
+          walk (Bytes.drop size data) (List.snoc fields (n, Block (Bytes.take size data)))
+        5 -> skip 4
+        _ -> Exception.raiseGeneric "unsupported wire type" ()
+  walk bytes []
+
+fieldsAt : Nat -> [(Nat, Wire)] -> [Wire]
+fieldsAt n fields = List.filterMap (cases (k, v) -> if k == n then Some v else None) fields
+
+field : Nat -> [(Nat, Wire)] ->{Exception} Wire
+field n fields = match fieldsAt n fields with
+  [v] -> v
+  _ -> Exception.raiseGeneric "missing or repeated singular field" n
+
+block : Wire ->{Exception} Bytes
+block = cases
+  Block b -> b
+  _ -> Exception.raiseGeneric "expected byte block" ()
+
+-- Stable labels have a limited alphabet. Error messages never become labels.
+label : Bytes ->{Exception} Text
+label raw =
+  valid b = ((b >= 48) && (b <= 57)) || ((b >= 65) && (b <= 90)) || ((b >= 97) && (b <= 122)) || (b == 45) || (b == 46) || (b == 47) || (b == 58) || (b == 95)
+  require ((Bytes.size raw > 0) && (Bytes.size raw <= 96) && (List.all valid (Bytes.toList raw))) "invalid label"
+  Text.fromUtf8 raw
+
+decodeReport : Bytes ->{Exception} Observation
+decodeReport packet =
+  require (Bytes.size packet <= 1200) "oversized datagram"
+  top = wireFields packet
+  svc = label (block (field 1 top))
+  match (fieldsAt 2 top, fieldsAt 3 top) with
+    ([Block raw], []) ->
+      timing = wireFields raw
+      name = label (block (field 1 timing))
+      match field 2 timing with
+        Scalar us ->
+          require (us <= 4294967295) "duration overflow"
+          Timing svc name us
+        _ -> Exception.raiseGeneric "bad duration" ()
+    ([], [Block raw]) ->
+      failure = wireFields raw
+      name = label (block (field 1 failure))
+      kind = Text.fromUtf8 (block (field 2 failure))
+      msg = Text.fromUtf8 (block (field 3 failure))
+      frames = fieldsAt 4 failure
+      require ((Text.size kind > 0) && (List.size frames <= 3)) "invalid exception"
+      Error svc name (Incident kind msg (List.map (f -> Text.fromUtf8 (block f)) frames))
+    _ -> Exception.raiseGeneric "expected one observation" ()
+
+varint : Nat -> Bytes
+varint n =
+  go x =
+    if x < 128 then [x]
+    else (128 + Nat.mod x 128) +: go (x / 128)
+  Bytes.fromList.impl (go n)
+
+uint : Nat -> Nat -> Bytes
+uint k n = varint (k * 8) Bytes.++ varint n
+
+blob : Nat -> Bytes -> Bytes
+blob k bytes = varint ((k * 8) + 2) Bytes.++ varint (Bytes.size bytes) Bytes.++ bytes
+
+string : Nat -> Text -> Bytes
+string k t = blob k (Text.toUtf8 t)
+
+flag : Nat -> Boolean -> Bytes
+flag k b = uint k (if b then 1 else 0)
+
+pack : [Bytes] -> Bytes
+pack = List.foldLeft (a b -> a Bytes.++ b) Bytes.empty

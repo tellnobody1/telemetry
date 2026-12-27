@@ -1,0 +1,35 @@
+cutoff_unix: 1735732800
+stale: false
+samples_unavailable: false
+windows {
+  seconds: 300
+  incomplete: false
+  timings { service: "checkout" operation: "pay" count: "1" p99_us: 1000000 }
+  errors {
+    service: "checkout" group_id: "card" count: "1"
+    first_unix: 1735732680 last_unix: 1735732680 sample_unix: 1735732680
+    exception_type: "Timeout" exception_message: "<request> expired"
+    frames: "charge" frames: "pay" frames: "checkout"
+  }
+}
+windows {
+  seconds: 3600
+  incomplete: true
+  timings { service: "checkout" operation: "pay" count: "100" p99_us: 100000 }
+  errors {
+    service: "checkout" group_id: "card" count: "5"
+    first_unix: 1735731600 last_unix: 1735732680 sample_unix: 0
+    exception_type: "" exception_message: ""
+  }
+}
+windows {
+  seconds: 86400
+  incomplete: false
+  timings { service: "checkout" operation: "pay" count: "10000" p99_us: 10000 }
+  timings { service: "billing" operation: "pay" count: "9007199254740993" p99_us: 0 }
+  errors {
+    service: "checkout" group_id: "card" count: "17"
+    first_unix: 1735725600 last_unix: 1735732680 sample_unix: 0
+    exception_type: "" exception_message: ""
+  }
+}

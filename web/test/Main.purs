@@ -1,0 +1,59 @@
+module Test.Main (verify) where
+
+import Prelude
+import Dashboard (initial, received, view)
+import Data.Foldable (for_)
+import Data.Maybe (Maybe(..))
+import Data.Nullable (toMaybe)
+import Data.String (Pattern(..), contains)
+import Effect (Effect)
+import Effect.Exception (throw)
+import Proto.Uint8Array (Uint8Array, fromArray)
+import React.Basic.DOM.Server (renderToStaticMarkup)
+import Wire (getSnapshot)
+
+check :: Boolean -> String -> Effect Unit
+check ok problem = unless ok (throw problem)
+
+-- Exercise the generated method, the polling state transitions and the rendered tables.
+verify :: Uint8Array -> Effect Unit
+verify fixture = do
+  check (getSnapshot.path == "/telemetry.v1.Dashboard/GetSnapshot") "Incorrect Connect path"
+  check (toMaybe (getSnapshot.input.encode {}) == Just (fromArray [])) "Expected empty request"
+  let decode = toMaybe <<< getSnapshot.output.decode
+  check (decode (fromArray [ 8, 128 ]) == Nothing) "Truncated response accepted"
+  case decode fixture of
+    Nothing -> throw "Cannot decode the protoc snapshot"
+    Just snapshot -> do
+      let
+        render = renderToStaticMarkup <<< view
+        current = received (Just snapshot) initial
+        html = render current
+        failed = received Nothing current
+        degraded = received (Just (snapshot { stale = true, samplesUnavailable = true })) current
+        idle = snapshot { windows = map (_ { timings = [], errors = [], incomplete = false }) snapshot.windows }
+        recovered = render (received (Just idle) failed)
+        lagging = received (Just (idle { cutoffUnix = snapshot.cutoffUnix - 10.0 })) current
+        missingWindows = received (Just (idle { windows = [] })) current
+        incomplete = snapshot { windows = map (\w -> w
+          { errors = map (_ { count = "0", firstUnix = 0.0 }) w.errors, incomplete = true }) snapshot.windows }
+        partial = render (received (Just incomplete) current)
+      check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
+      for_ [ "2025-01-01 12:00:00 UTC", "Incomplete coverage for 1 hour."
+           , "5 min", "1 hour", "24 hours", "checkout", "billing", "pay"
+           , "1000 ms", "100 ms", "10 ms", "0 µs", "9007199254740993 timings"
+           , "1 error", "5 errors", "17 errors", "card", "Timeout"
+           , "First 2025-01-01 11:40:00 UTC", "Last 2025-01-01 11:58:00 UTC"
+           , "Example 2025-01-01 11:58:00 UTC", "&lt;request&gt; expired"
+           , "charge\npay\ncheckout", "No example available."
+           ] \part -> check (contains (Pattern part) html) ("Missing content " <> part)
+      check (contains (Pattern "unavailable") (render (received Nothing initial))) "Failure presented as idle"
+      for_ [ render failed, render degraded, render lagging, render missingWindows ] \stale -> do
+        check (contains (Pattern "stale") stale) "Missing stale warning"
+        check (contains (Pattern "100 ms") stale) "Dropped last available metrics"
+      check (contains (Pattern "Count unavailable") partial) "Missing count displayed as zero"
+      check (contains (Pattern "First unavailable") partial) "Missing timestamp displayed as Unix epoch"
+      check (contains (Pattern "examples are unavailable") (render degraded)) "No example loss warning"
+      check (contains (Pattern "No timings reported.") recovered) "Empty timings missing"
+      check (contains (Pattern "No errors reported.") recovered) "Empty errors missing"
+      check (not (contains (Pattern "stale") recovered || contains (Pattern "checkout") recovered)) "Snapshot failed to expire"

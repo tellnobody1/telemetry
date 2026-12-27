@@ -1,0 +1,169 @@
+module Dashboard (initial, received, view) where
+
+import Prelude
+import Data.Array as Array
+import Data.Array.NonEmpty as NEA
+import Data.JSDate as Date
+import Data.Maybe (Maybe(..), maybe)
+import Data.Number.Format (toString)
+import Data.String (joinWith)
+import Data.Tuple (Tuple(..))
+import Proto.Timestamp (isoFormat)
+import React.Basic (JSX, empty, fragment)
+import React.Basic.DOM (text)
+import React.Basic.DOM as D
+import Wire (ErrorGroup, Latency, Snapshot, Window)
+
+-- CSS Modules exports a static mapping at bundle time.
+foreign import styles ::
+  { dashboard :: String, notice :: String, meta :: String, table :: String
+  , warning :: String, sample :: String, count :: String, status :: String
+  }
+
+type State = { snapshot :: Maybe Snapshot, failed :: Boolean }
+
+initial :: State
+initial = { snapshot: Nothing, failed: false }
+
+-- A different collector may still have an older cached snapshot. Keep the
+-- newest complete set of windows together, including their coverage flags.
+received :: Maybe Snapshot -> State -> State
+received (Just snapshot) old
+  | snapshot.cutoffUnix > 0.0
+  , snapshot.cutoffUnix >= maybe 0.0 _.cutoffUnix old.snapshot
+  , Array.sort (map _.seconds snapshot.windows) == [ 300.0, 3600.0, 86400.0 ] =
+      { snapshot: Just snapshot, failed: false }
+received _ old = old { failed = true }
+
+-- Parse the format once for all timestamps in the tables.
+utc :: Date.JSDate -> String
+utc = isoFormat "YYYY-MM-DD HH:mm:ss"
+
+timestamp :: Number -> String
+timestamp seconds
+  | seconds == 0.0 = "unavailable"
+  | otherwise = utc (Date.fromTime (seconds * 1000.0)) <> " UTC"
+
+windowLabel :: Window -> String
+windowLabel w
+  | w.seconds == 300.0 = "5 min"
+  | w.seconds == 3600.0 = "1 hour"
+  | otherwise = "24 hours"
+
+notice :: String -> JSX
+notice message = D.p { className: styles.notice, role: "alert", children: [ text message ] }
+
+meta :: String -> JSX
+meta message = D.span { className: styles.meta, children: [ text message ] }
+
+view :: State -> JSX
+view { snapshot, failed } = D.main
+  { className: styles.dashboard
+  , children:
+      [ D.header_
+          [ D.h1_ [ text "Telemetry" ]
+          , D.span { className: styles.status, children: [ text "Refreshes every 10 seconds" ] }
+          ]
+      , case snapshot of
+          Nothing | failed -> notice "Telemetry unavailable. Retrying automatically."
+          Nothing -> D.p { role: "status", children: [ text "Loading telemetry…" ] }
+          Just current -> snapshotView failed current
+      ]
+  }
+
+snapshotView :: Boolean -> Snapshot -> JSX
+snapshotView failed snapshot =
+  let
+    windows = Array.sortWith _.seconds snapshot.windows
+    missing = map windowLabel (Array.filter _.incomplete windows)
+  in fragment
+    [ D.p_ [ text ("Snapshot cutoff " <> timestamp snapshot.cutoffUnix) ]
+    , if failed then notice "Refresh failed. Showing stale data until the next successful refresh."
+      else if snapshot.stale then notice "Metrics unavailable. Showing stale data from the last successful snapshot."
+      else empty
+    , if Array.null missing then empty
+      else notice ("Incomplete coverage for " <> joinWith ", " missing <> ". Some collector data is missing.")
+    , if snapshot.samplesUnavailable then notice "Some error examples are unavailable."
+      else empty
+    , matrix windows { title: "p99 latency", label: "Operation", noData: "No timings reported." }
+        _.timings (\x -> Tuple x.service x.operation) timing
+    , matrix windows { title: "Errors", label: "Error group", noData: "No errors reported." }
+        _.errors (\x -> Tuple x.service x.groupId) failure
+    ]
+
+-- Group by the complete identity, including keys that occur only in an older window.
+matrix :: forall a.
+  Array Window ->
+  { title :: String, label :: String, noData :: String } ->
+  (Window -> Array a) -> (a -> Tuple String String) -> (a -> JSX) -> JSX
+matrix windows { title, label, noData } entries identityOf render =
+  let
+    cells = Array.concatMap (\w -> map (\x -> { id: identityOf x, seconds: w.seconds, value: x }) (entries w)) windows
+    groups = Array.groupBy (\a b -> a.id == b.id) (Array.sortWith _.id cells)
+    heading w = D.th
+      { scope: "col", key: windowLabel w
+      , children: [ text (windowLabel w)
+                  , if w.incomplete then D.span { className: styles.warning, children: [ text "Incomplete" ] }
+                    else empty
+                  ]
+      }
+    row group =
+      let
+        Tuple service name = (NEA.head group).id
+        cell w = D.td
+          { key: windowLabel w
+          , children: [ maybe (text "—") (render <<< _.value) (NEA.find (\v -> v.seconds == w.seconds) group) ]
+          }
+      in D.tr
+        { key: show (Tuple service name)
+        , children: Array.cons (D.th { scope: "row", children: [ text name, meta service ] }) (map cell windows)
+        }
+  in D.section_
+    [ D.h2_ [ text title ]
+    , D.div
+        { className: styles.table
+        , children:
+            [ D.table_
+                [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text label, meta "Service" ] }) (map heading windows)) ]
+                , D.tbody_ if Array.null groups then
+                    [ D.tr_ [ D.td { colSpan: 4, children: [ text noData ] } ] ]
+                  else map row groups
+                ]
+            ]
+        }
+    ]
+
+timing :: Latency -> JSX
+timing measurement =
+  let
+    duration = if measurement.p99Us < 1000.0 then toString measurement.p99Us <> " µs"
+               else toString (measurement.p99Us / 1000.0) <> " ms"
+    count = measurement.count
+  in fragment
+    [ D.strong_ [ text (if count == "0" then "—" else duration) ]
+    , meta (count <> if count == "1" then " timing" else " timings")
+    ]
+
+failure :: ErrorGroup -> JSX
+failure group = D.details_
+  [ D.summary
+      { className: styles.count
+      , children: [ text case group.count of
+          "0" -> "Count unavailable"
+          "1" -> "1 error"
+          n -> n <> " errors"
+        ]
+      }
+  , meta ("First " <> timestamp group.firstUnix)
+  , meta ("Last " <> timestamp group.lastUnix)
+  , if group.sampleUnix == 0.0 then meta "No example available."
+    else D.div
+      { className: styles.sample
+      , children:
+          [ meta ("Example " <> timestamp group.sampleUnix)
+          , D.strong_ [ text group.exceptionType ]
+          , D.p_ [ text group.exceptionMessage ]
+          , D.pre_ [ text (joinWith "\n" group.frames) ]
+          ]
+      }
+  ]

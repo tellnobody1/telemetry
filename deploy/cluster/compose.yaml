@@ -1,0 +1,149 @@
+name: telemetry-cluster
+services:
+  backend:
+    image: telemetry:local
+    environment:
+      BIND_ADDR: 0.0.0.0
+      COLLECTOR_ID: ${NODE_IP}
+      VM_WRITE_URL: http://vminsert:8480/insert/0/prometheus/api/v1/import/prometheus
+      VM_QUERY_URL: http://vmselect:8481/select/0/prometheus/api/v1/query
+      VL_WRITE_URL: http://vlrouter:9428/insert/jsonline
+      VL_QUERY_URL: http://vlrouter:9428/select/logsql/query
+    ports:
+      - "${NODE_IP:?private host IP required}:18125:8125/udp"
+      - "${NODE_IP}:18080:8080"
+    depends_on: [vminsert, vmselect, vlrouter]
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  dashboard:
+    image: telemetry-web:local
+    environment:
+      BACKEND: envoy:8080
+    ports:
+      - "${NODE_IP}:8090:8090"
+    depends_on: [envoy]
+    restart: unless-stopped
+
+  envoy:
+    image: envoyproxy/envoy:v1.40.2
+    command: ["-c", "/etc/envoy/telemetry.yaml", "--concurrency", "2"]
+    configs:
+      - source: routing
+        target: /etc/envoy/telemetry.yaml
+    ports:
+      - "${NODE_IP}:8125:8125/udp"
+    restart: unless-stopped
+
+  vminsert:
+    image: victoriametrics/vminsert:v1.159.0-cluster
+    command:
+      - -storageNode=${STORE_A:?first storage IP required}:8400,${STORE_B:?second storage IP required}:8400
+    restart: unless-stopped
+
+  vmselect:
+    image: victoriametrics/vmselect:v1.159.0-cluster
+    command:
+      - -storageNode=${STORE_A}:8401,${STORE_B}:8401
+      - -dedup.minScrapeInterval=1ms
+      - -search.latencyOffset=2s
+      - -search.cacheTimestampOffset=1m
+    restart: unless-stopped
+
+  vlrouter:
+    image: victoriametrics/victoria-logs:v1.57.0
+    command:
+      - -storageNode=${STORE_A}:9428,${STORE_B}:9428
+      - -search.allowPartialResponse
+    restart: unless-stopped
+
+  vmstorage:
+    profiles: [storage]
+    image: victoriametrics/vmstorage:v1.159.0-cluster
+    command: [-storageDataPath=/data, -retentionPeriod=25h, -dedup.minScrapeInterval=1ms]
+    ports:
+      - "${NODE_IP}:8400:8400"
+      - "${NODE_IP}:8401:8401"
+    volumes:
+      - metrics:/data
+    restart: unless-stopped
+
+  vlstorage:
+    profiles: [storage]
+    image: victoriametrics/victoria-logs:v1.57.0
+    command: [-storageDataPath=/data, -retentionPeriod=25h]
+    ports:
+      - "${NODE_IP}:9428:9428"
+    volumes:
+      - logs:/data
+    restart: unless-stopped
+
+volumes:
+  metrics:
+  logs:
+
+# One DNS name discovers the same ready backends for both ports.
+configs:
+  routing:
+    content: |
+      static_resources:
+        listeners:
+          - name: reports
+            address:
+              socket_address: { address: 0.0.0.0, port_value: 8125, protocol: UDP }
+            udp_listener_config:
+              downstream_socket_config: { max_rx_datagram_size: 2048 }
+            listener_filters:
+              - name: envoy.filters.udp_listener.udp_proxy
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.filters.udp.udp_proxy.v3.UdpProxyConfig
+                  stat_prefix: reports
+                  use_per_packet_load_balancing: true
+                  # v1.40 still marks the replacement UDP matcher experimental.
+                  cluster: collectors
+          - name: dashboard
+            address:
+              socket_address: { address: 0.0.0.0, port_value: 8080 }
+            filter_chains:
+              - filters:
+                  - name: envoy.filters.network.tcp_proxy
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                      stat_prefix: dashboard
+                      cluster: readers
+        clusters:
+          - name: collectors
+            type: STRICT_DNS
+            dns_lookup_family: V4_ONLY
+            connect_timeout: 2s
+            lb_policy: ROUND_ROBIN
+            common_lb_config: &no_panic { healthy_panic_threshold: { value: 0 } }
+            health_checks: &readiness
+              - timeout: 1s
+                interval: 2s
+                no_traffic_interval: 2s
+                unhealthy_threshold: 2
+                healthy_threshold: 1
+                http_health_check: { path: /ready }
+            load_assignment:
+              cluster_name: collectors
+              endpoints:
+                - lb_endpoints:
+                    - endpoint:
+                        address:
+                          socket_address: { address: "${COLLECTORS_DNS:?private DNS name required}", port_value: 18125 }
+                        health_check_config: { port_value: 18080 }
+          - name: readers
+            type: STRICT_DNS
+            dns_lookup_family: V4_ONLY
+            connect_timeout: 2s
+            lb_policy: ROUND_ROBIN
+            common_lb_config: *no_panic
+            health_checks: *readiness
+            load_assignment:
+              cluster_name: readers
+              endpoints:
+                - lb_endpoints:
+                    - endpoint:
+                        address:
+                          socket_address: { address: "${COLLECTORS_DNS}", port_value: 18080 }

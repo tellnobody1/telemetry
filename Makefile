@@ -1,0 +1,72 @@
+.DEFAULT_GOAL := help
+.PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark check-deploy
+SOURCES := $(wildcard backend/*.u)
+RUNTIME := .build/ucm/unison/unisonrt
+
+help:
+	@printf '%s\n' \
+	  'make dev          Build and run locally with both native stores' \
+	  'make start        Run on loopback in the background' \
+	  'make demo         Send grouped errors and timings to the local collector' \
+	  'make stop         Drain the background collector and stop native stores' \
+	  'make status       Check background collector and native stores' \
+	  'make build        Compile both backend and frontend' \
+	  'make run          Start the backend with configured store URLs' \
+	  'make test         Unison unit checks and PureScript fixture tests' \
+	  'make integration  Exercise real persistence, rolling windows and collector loss' \
+	  'make benchmark    Measure the running local dev service' \
+	  'make check-deploy Render optional deployment configs'
+
+setup: .build/code/.installed
+.build/code/.installed: scripts/setup.sh scripts/ucm
+	./scripts/setup.sh
+
+backend: .build/main.uc
+.build/main.uc: $(SOURCES) .build/code/.installed scripts/compile.sh
+	./scripts/compile.sh
+
+web:
+	$(MAKE) -C web build
+
+build: backend web
+
+stores:
+	./scripts/stores.sh start
+
+dev: build stores
+	@echo 'Dashboard at http://127.0.0.1:8080/ • UDP 8125 • Ctrl-C drains the collector'
+	@exec ./scripts/run.sh
+
+start: build stores
+	./scripts/local.sh start
+
+run: backend
+	@exec ./scripts/run.sh
+
+stop:
+	./scripts/local.sh stop
+	./scripts/stores.sh stop
+
+status:
+	./scripts/local.sh status
+	./scripts/stores.sh status
+
+demo:
+	./scripts/demo.sh
+
+.build/verify.uc: $(SOURCES) $(wildcard tests/*.u) .build/code/.installed scripts/compile.sh
+	./scripts/compile.sh verify
+
+test: .build/verify.uc
+	$(RUNTIME) .build/verify.uc
+	$(MAKE) -C web test
+
+integration: build
+	./tests/windows.sh
+	./tests/distributed.sh
+
+benchmark: web
+	./scripts/benchmark.sh
+
+check-deploy:
+	./deploy/check.sh

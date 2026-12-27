@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/fixture.sh"
+UDP_PORT=$a HTTP_PORT=$a COLLECTOR_ID="$service-a" scripts/run.sh >"$dir/a.log" 2>&1 &
+first=$!
+UDP_PORT=$b HTTP_PORT=$b COLLECTOR_ID="$service-b" scripts/run.sh >"$dir/b.log" 2>&1 &
+second=$!
+ready "$first" "$a" ready
+ready "$second" "$b" ready
+
+report() {
+  printf 'service: "%s" %s\n' "$service" "$1" | protoc --encode=telemetry.v1.Report proto/telemetry.proto
+}
+report 'failure { group_id: "timeout" exception_type: "Timeout" exception_message: "retry" }' > "$dir/error"
+report 'timing { operation: "publish" duration_us: 1000 }' > "$dir/fast"
+report 'timing { operation: "publish" duration_us: 100000 }' > "$dir/slow"
+
+send() {
+  for ((i=0; i<$2; ++i)); do
+    cat "$dir/error" >&"$1"
+    sleep 0.02
+    cat "$dir/$3" >&"$1"
+    sleep 0.02
+  done
+}
+
+expect_snapshot() {
+  local url=http://127.0.0.1:$1/telemetry.v1.Dashboard/GetSnapshot
+  for _ in {1..45}; do
+    if curl -fsS --noproxy '*' --max-time 10 -H 'Content-Type: application/proto' \
+         -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
+       protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
+       awk -v svc="$service" -v count="$2" -v p99="$3" -v gap="$4" '
+         {gsub(/"/,"",$2)}
+         $1 == "stale:" && $2 == "true" {bad=1}
+         $1 == "seconds:" {w=$2}
+         $1 == "service:" {ours=($2 == svc)}
+         ours && $1 == "group_id:" && $2 == "timeout" {errors[w]++}
+         ours && $1 == "operation:" && $2 == "publish" {operations[w]++}
+         ours && $1 == "count:" && $2 == count {rows[w]++}
+         ours && $1 == "p99_us:" && $2 >= p99*.95 && $2 <= p99*1.05 {timing[w]++}
+         $1 == "incomplete:" && $2 == "true" {incomplete[w]=1}
+         function ok(s) {return errors[s]==1 && operations[s]==1 && rows[s]==2 && timing[s]==1 && incomplete[s]+0==gap}
+         END {exit !(!bad && ok(300) && ok(3600) && ok(86400))}
+       ' "$dir/snapshot"; then
+      echo "$1 returned $2 errors and timings, p99 near $3 us, incomplete=$4"
+      return
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+exec 3>"/dev/udp/127.0.0.1/$a" 4>"/dev/udp/127.0.0.1/$b"
+send 3 60 fast
+send 4 39 fast
+send 4 1 slow
+expect_snapshot "$a" 100 1000 0
+expect_snapshot "$b" 100 1000 0
+
+# Crash only the second launcher's verified single child, bypassing its drain.
+child=$(pgrep -P "$second")
+[[ $child =~ ^[1-9][0-9]*$ && $(ps -p "$child" -o ppid= | tr -d ' ') == "$second" ]]
+kill -KILL "$child"
+wait "$second" || true
+second=''
+send 3 3 fast
+send 3 2 slow
+expect_snapshot "$a" 105 100000 1
+
+# A graceful stop writes the open interval at its upcoming right edge.
+cat "$dir/error" >&3
+sleep 0.2
+kill -TERM "$first"
+wait "$first"
+first=''
+end=$(( $(date +%s) + 20 ))
+for _ in {1..30}; do
+  if curl -fsS --noproxy '*' --max-time 3 -G "http://127.0.0.1:$metrics/api/v1/export" \
+       --data-urlencode "match[]={__name__=~\"telemetry_(errors|presence)\",run=~\"$service-a-.*\"}" \
+       --data-urlencode "end=$end" |
+     jq -se 'def points(m): [.[] | select(.metric.__name__ == m) | .values[]];
+             (points("telemetry_errors") | add) == 66 and (points("telemetry_presence") | max) == 2' >/dev/null; then
+    echo "Surviving collector drained its final error and published the stop marker"
+    exit 0
+  fi
+  sleep 0.5
+done
+echo "Missing final error or stop marker" >&2
+exit 1

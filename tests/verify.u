@@ -1,0 +1,66 @@
+
+-- These tests compile with the real collector, without opening sockets.
+reject : Bytes ->{Exception} ()
+reject packet = match Exception.catch do decodeReport packet with
+  Left _ -> ()
+  Right _ -> Exception.raiseGeneric "accepted invalid packet" (Bytes.toBase16.text packet)
+
+checkP99 : Map Nat Nat -> Nat -> Nat ->{Exception} ()
+checkP99 counts size exact =
+  (n, actual) = percentile counts
+  require (n == size) "unexpected count"
+  require (((95 * exact) <= (100 * actual)) && ((100 * actual) <= (105 * exact))) "p99 outside tolerance"
+
+verify : '{IO, Exception} ()
+verify = do
+  -- Independent input produced by protoc for service foo, operation bar, 2026 us.
+  fixture = Bytes.fromList.impl [10,3,102,111,111,18,8,10,3,98,97,114,16,234,15]
+  match decodeReport (pack [fixture, uint 20 10000, blob 21 Bytes.empty]) with
+    Timing "foo" "bar" 2026 -> ()
+    _ -> Exception.raiseGeneric "timing fixture mismatch" ()
+  reject Bytes.empty
+  reject (Bytes.take 14 fixture)
+  reject (pack [fixture, blob 3 Bytes.empty])
+  reject (pack [fixture, string 1 "another"])
+  reject (pack [fixture,blob 22 (Text.toUtf8 (Text.repeat 1190 "a"))])
+  reject (Bytes.fromList.impl [255,255,255,255,255,255,255,255,255,255,2])
+  errorPacket svc msg frames =
+    pack [string 1 svc,blob 3 (pack [string 1 "read.timeout",string 2 "Timeout",string 3 msg,pack (List.map (string 4) frames)])]
+  reject (errorPacket "bad\"label" "" [])
+  reject (errorPacket "api" "" ["1","2","3","4"])
+  event svc msg = Some (decodeReport (errorPacket svc msg ["pay","调用","attempt"]))
+  one = accept 60 (event "api" "order 1") emptyInterval
+  two = accept 65 (event "api" "order 2") one
+  (Interval _ groups _ _) = accept 65 (event "other" "order 2") two
+  require (Map.size groups == 2) "service isolation"
+  match Map.lookup ("api","read.timeout") groups with
+    Some (Occurrences 2 60 65 (Incident "Timeout" "order 2" ["pay","调用","attempt"])) -> ()
+    _ -> Exception.raiseGeneric "wrong error group" ()
+  (pending,first) = sampleBatch false (Examples Map.empty) groups
+  (waiting,repeated) = sampleBatch false pending groups
+  (_,last) = sampleBatch true waiting Map.empty
+  require ((List.size first == 2) && (List.isEmpty repeated) && (List.size last == 2)) "sampling"
+  five = Map.singleton (bin 1000000) 1
+  hour = Map.insert (bin 100000) 99 five
+  day = Map.insert (bin 10000) 9900 hour
+  checkP99 five 1 1000000
+  checkP99 hour 100 100000
+  checkP99 day 10000 10000
+  checkP99 (Map.insert (bin 1) 98 (Map.singleton (bin 4294967295) 2)) 100 4294967295
+  checkP99 (Map.singleton 0 1) 1 0
+  checkP99 Map.empty 0 0
+  checkTime us = checkP99 (Map.singleton (bin us) 1) 1 us
+  List.foreach checkTime (List.range 0 2048)
+  checkBoundary i =
+    boundary = Optional.getOrElse 0 (Float.toNat (Float.floor (Float.pow 2.0 ((Nat.toFloat i) / 16.0))))
+    List.foreach checkTime [boundary - 1,boundary,boundary + 1]
+  List.foreach checkBoundary (List.range 0 512)
+  run key start n last status = ((key,start),Map.fromList [("status",status),("edge",last),("closed",n)])
+  live = run "a" 0 30 600 1
+  require (not (coverageGap 600 300 [live,run "b" 550 5 600 1])) "late join"
+  require (not (coverageGap 600 300 [live,run "b" 550 3 580 2])) "graceful departure"
+  require (coverageGap 600 300 [live,run "b" 550 3 580 1]) "missed departure"
+  require (coverageGap 600 300 [run "a" 0 29 600 1]) "gap hidden by later heartbeat"
+  require (coverageGap 600 300 []) "missing collectors"
+  require ((slot 599 == 590) && (slot 600 == 600)) "boundary"
+  printLine "PASS: wire, groups, sampling, 3 windows, p99 boundaries and coverage"

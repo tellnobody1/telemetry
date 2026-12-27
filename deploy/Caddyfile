@@ -1,0 +1,23 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8090 {
+	@backend path /ready /telemetry.v1.Dashboard/GetSnapshot
+	handle @backend {
+		header Cache-Control "no-store"
+		reverse_proxy {$BACKEND:backend:8080} {
+			transport http {
+				keepalive off
+				response_header_timeout 30s
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		file_server
+	}
+}

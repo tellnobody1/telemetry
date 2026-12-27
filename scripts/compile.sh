@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+target=${1:-main}
+mkdir -p .build
+work=$(mktemp -d .build/compile.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+# Compile in a private copy so neither a previous definition nor a failed
+# load can supply a stale main. The installed dependency project is read-only.
+cp -R .build/code "$work/db"
+export UCM_DB="$work/db"
+cat backend/*.u > "$work/program.u"
+if [ "$target" = verify ]; then cat tests/*.u >> "$work/program.u"; fi
+printf 'load %s/program.u\nupdate\ncompile %s %s/program\nquit\n' "$work" "$target" "$work" |
+  scripts/ucm --no-file-watch > ".build/$target.log" 2>&1 || { cat ".build/$target.log"; exit 1; }
+if [ ! -s "$work/program.uc" ]; then cat ".build/$target.log"; exit 1; fi
+mv "$work/program.uc" ".build/$target.uc"

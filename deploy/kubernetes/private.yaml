@@ -1,0 +1,61 @@
+# Select publishers and viewers by namespace label. Database traffic stays internal.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: telemetry
+spec:
+  podSelector:
+    matchLabels:
+      app: telemetry
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              telemetry-publish: "true"
+      ports:
+        - {protocol: UDP, port: 8125}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              telemetry-view: "true"
+      ports:
+        - {protocol: TCP, port: 8090}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stores
+spec:
+  podSelector:
+    matchLabels:
+      tier: stores
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: gateways
+      ports:
+        - {port: 8400}
+        - {port: 8401}
+        - {port: 9428}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateways
+spec:
+  podSelector:
+    matchLabels:
+      tier: gateways
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: telemetry
+      ports:
+        - {port: 8480}
+        - {port: 8481}
+        - {port: 9428}

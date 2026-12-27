@@ -1,0 +1,40 @@
+package:
+  name: telemetry-dashboard
+  build:
+    strict: true
+  dependencies:
+    - aff
+    - arrays
+    - connectrpc
+    - effect
+    - either
+    - foldable-traversable
+    - js-date
+    - maybe
+    - numbers
+    - prelude
+    - protobuf
+    - react-basic
+    - react-basic-dom
+    - react-basic-hooks
+    - strings
+    - tailrec
+    - tuples
+    - web-dom
+    - web-html
+  test:
+    strict: true
+    main: Test.Main
+    dependencies:
+      - exceptions
+      - nullable
+workspace:
+  packageSet:
+    registry: 88.0.1
+  extraPackages:
+    connectrpc:
+      git: https://github.com/tellnobody1/purescript-connectrpc.git
+      ref: 9e7c5120e82a3bc3ee7da6252b966510c59e03a4
+    protobuf:
+      git: https://github.com/zero-deps/purescript-protobuf.git
+      ref: 82786282d9cc46f747f527b1d8090c98459d4e64

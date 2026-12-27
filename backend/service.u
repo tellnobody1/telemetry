@@ -1,0 +1,163 @@
+env : Text -> Text ->{IO} Text
+env key fallback = match Exception.catch do IO.getEnv key with
+  Left _ -> fallback
+  Right value -> value
+
+connections : '{IO} Stores
+connections = do
+  Stores
+    (env "VM_WRITE_URL" "http://127.0.0.1:8428/api/v1/import/prometheus")
+    (env "VM_QUERY_URL" "http://127.0.0.1:8428/api/v1/query")
+    (env "VL_WRITE_URL" "http://127.0.0.1:9428/insert/jsonline")
+    (env "VL_QUERY_URL" "http://127.0.0.1:9428/select/logsql/query")
+
+epoch : '{IO, Exception} Nat
+epoch = do Int.truncate0 (Instant.secondsSinceEpoch !Instant.now)
+
+-- Keep receiving while the previous interval is being written. A single
+-- atomic exchange hands ownership of each closed interval to the writer.
+structural type Buffer = Buffer Nat (Map Nat Interval)
+
+record : Nat -> Optional Observation -> Buffer -> Buffer
+record now obs = cases
+  Buffer edge data ->
+    start = Nat.max edge (slot now)
+    update old = Some (accept now obs (Optional.getOrElse emptyInterval old))
+    Buffer edge (Map.alter update start data)
+
+seal : Nat -> Buffer -> (Buffer, Interval)
+seal start = cases
+  Buffer _ data ->
+    (Buffer (start + 10) (Map.delete start data), Optional.getOrElse emptyInterval (Map.lookup start data))
+
+listen : ListenSocket -> Ref {IO} Buffer ->{IO, Exception} ()
+listen socket state =
+  (bytes, _) = ListenSocket.receiveFrom socket
+  now = !epoch
+  event = match Exception.catch do decodeReport bytes with
+    Right r -> Some r
+    Left _ -> None
+  IO.ref.modify state (record now event)
+  listen socket state
+
+publish : Stores -> Text -> Nat -> Boolean -> Examples -> Interval ->{IO, Exception, Threads} Examples
+publish stores source end stopping pending data =
+  (Interval bins groups lost malformed) = data
+  (next, samples) = sampleBatch (stopping || (Nat.mod end 300 == 0)) pending groups
+  metrics = Exception.catch do
+    writeMetrics stores (renderInterval source end data)
+    -- A heartbeat alone cannot prove the preceding data write succeeded.
+    status = if stopping then 2 else 1
+    writeMetrics stores (point source end "presence" "" status ++ point source end "closed" "" 1)
+  match metrics with
+    Left _ -> printLine "Interval write failed. Coverage may be incomplete."
+    Right _ -> ()
+  match Exception.catch do writeSamples stores samples with
+    Left _ -> printLine "Sample write failed."
+    Right _ -> ()
+  if (lost > 0) || (malformed > 0) then
+    printLine ("Dropped at capacity: " ++ Nat.toText lost ++ ", malformed: " ++ Nat.toText malformed)
+  else ()
+  next
+
+-- The same snapshot is served to all viewers. Fetch in the background so a
+-- slow or unavailable database never blocks UDP or a browser request.
+refreshLoop : Stores -> Ref {IO} Snapshot -> Nat ->{IO, Exception, Threads} ()
+refreshLoop stores cache previous =
+  -- Leave seven seconds for interval writes and VictoriaMetrics visibility.
+  -- Keep advancing in ten-second steps, even during complete silence.
+  cutoff = slot (!epoch - 7)
+  if cutoff > previous then
+    match Exception.catch do Threads.scope do refresh stores cutoff with
+      Right snapshot -> Ref.write cache snapshot
+      Left _ ->
+        printLine "Metrics read failed. Retaining the last successful snapshot."
+        IO.ref.modify cache (cases Snapshot t windows _ missing -> Snapshot t windows true missing)
+  else ()
+  Threads.sleep (Duration.milliseconds +250)
+  refreshLoop stores cache cutoff
+
+content : Text -> Bytes -> HttpResponse
+content mime bytes =
+  HttpResponse.addHeader "Cache-Control" "no-store" (HttpResponse.addHeader "Content-Type" mime (HttpResponse.ok (Body bytes)))
+
+asset : Text -> Text ->{IO, Exception} HttpResponse
+asset mime filename =
+  path = FilePath ("web/dist/" ++ filename)
+  if FilePath.exists path then content mime (FilePath.readFile path)
+  else HttpResponse.notFound
+
+serveRequest : Ref {IO} Snapshot -> Ref {IO} Boolean -> HttpRequest ->{IO, Exception} HttpResponse
+serveRequest cache ready request =
+  path = URI.Path.toText (URI.path (HttpRequest.uri request))
+  match (HttpRequest.method request, path) with
+    (Method.GET, "/ready") ->
+      if Ref.read ready then content "text/plain" (Text.toUtf8 "ready") else HttpResponse.error
+    (Method.GET, "/") -> asset "text/html; charset=utf-8" "index.html"
+    (Method.GET, "/app.js") -> asset "text/javascript; charset=utf-8" "app.js"
+    (Method.GET, "/app.css") -> asset "text/css; charset=utf-8" "app.css"
+    (Method.POST, "/telemetry.v1.Dashboard/GetSnapshot") ->
+      headers = HttpRequest.headers request
+      mime = Headers.getValues "content-type" headers
+      bytes = Body.toBytes (HttpRequest.body request)
+      valid = if Bytes.size bytes > 1200 then false
+        else match Exception.catch do wireFields bytes with
+          Left _ -> false
+          Right _ -> true
+      if (not (List.any (s -> s == "application/proto") mime)) || not valid then HttpResponse.badRequest
+      else
+        snapshot = Ref.read cache
+        match snapshot with
+          Snapshot 0 _ _ _ -> HttpResponse.error
+          Snapshot cutoff windows stale missing ->
+            expired = !epoch >= (cutoff + 30)
+            value = Snapshot cutoff windows (stale || expired) missing
+            content "application/proto" (snapshotBytes value)
+    _ -> HttpResponse.notFound
+
+main : '{IO, Exception} ()
+main = do
+  bind = env "BIND_ADDR" "127.0.0.1"
+  udp = Nat.fromTextOrFail (env "UDP_PORT" "8125")
+  http = Nat.fromTextOrFail (env "HTTP_PORT" "8080")
+  node = label (Text.toUtf8 (env "COLLECTOR_ID" "local"))
+  stop = FilePath (env "TELEMETRY_STOP_FILE" ".build/stop")
+  stores = !connections
+  id = node ++ "-" ++ Bytes.toBase16.text (IO.randomBytes 12)
+  socket = UDP.serverSocket (required "expected IP address" (IpAddress.fromText bind)) udp
+  config = server.Config.Config (Some (HostName bind)) (Port.number http) None (Some 15)
+  ready = IO.ref false
+  cache = IO.ref (Snapshot 0 Bytes.empty true true)
+  Threads.run do
+    born = slot !epoch
+    source = identity id born
+    buffer = IO.ref (Buffer born Map.empty)
+    server.forkServer config (req -> Left (serveRequest cache ready req))
+    Ref.write ready true
+    worker = concurrent.fork do
+      match Exception.catch do listen socket buffer with
+        Left _ -> Ref.write ready false
+        Right _ -> ()
+    match Exception.catch do writeMetrics stores (point source born "presence" "" 1) with
+      Left _ -> printLine "Could not announce startup to VictoriaMetrics."
+      Right _ -> ()
+    printLine ("Collector " ++ id ++ " on " ++ bind ++ " UDP " ++ Nat.toText udp ++ ", HTTP " ++ Nat.toText http)
+    Threads.fork_ do refreshLoop stores cache 0
+    writer start pending =
+      stopping = FilePath.exists stop
+      end = start + 10
+      if !epoch >= end then
+        data = IO.ref.atomically buffer (seal start)
+        next = Threads.scope do publish stores source end false pending data
+        writer end next
+      else if stopping then
+        Ref.write ready false
+        concurrent.kill worker
+        ListenSocket.close socket
+        data = IO.ref.atomically buffer (seal start)
+        _ = publish stores source end true pending data
+        ()
+      else
+        Threads.sleep (Duration.milliseconds +100)
+        writer start pending
+    writer born (Examples Map.empty)

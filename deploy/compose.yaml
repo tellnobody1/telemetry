@@ -1,0 +1,49 @@
+name: telemetry
+services:
+  backend:
+    build: ..
+    image: telemetry:local
+    environment:
+      BIND_ADDR: 0.0.0.0
+      VM_WRITE_URL: http://metrics:8428/api/v1/import/prometheus
+      VM_QUERY_URL: http://metrics:8428/api/v1/query
+      VL_WRITE_URL: http://logs:9428/insert/jsonline
+      VL_QUERY_URL: http://logs:9428/select/logsql/query
+    ports:
+      - "${TELEMETRY_BIND:-127.0.0.1}:8125:8125/udp"
+    depends_on: [metrics, logs]
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    image: telemetry-web:local
+    ports:
+      - "${TELEMETRY_BIND:-127.0.0.1}:8090:8090"
+    depends_on: [backend]
+    restart: unless-stopped
+
+  metrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=25h
+      - -dedup.minScrapeInterval=1ms
+      - -search.latencyOffset=2s
+      - -search.cacheTimestampOffset=1m
+    volumes:
+      - metrics:/data
+    restart: unless-stopped
+
+  logs:
+    image: victoriametrics/victoria-logs:v1.57.0
+    command: [-storageDataPath=/data, -retentionPeriod=25h]
+    volumes:
+      - logs:/data
+    restart: unless-stopped
+
+volumes:
+  metrics:
+  logs:

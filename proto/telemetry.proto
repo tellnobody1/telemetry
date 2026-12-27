@@ -1,0 +1,64 @@
+edition = "2026";
+package telemetry.v1;
+
+// Exactly one payload per UDP datagram. UTF-8 byte limits are in README.md.
+message Report {
+  string service = 1;
+  oneof payload {
+    Timing timing = 2;
+    Failure failure = 3;
+  }
+}
+
+message Timing {
+  string operation = 1;
+  uint32 duration_us = 2;
+}
+
+message Failure {
+  // Stable name or derived by the sender from type and first application function.
+  string group_id = 1;
+  string exception_type = 2;
+  string exception_message = 3;
+  repeated string frames = 4;
+}
+
+message GetSnapshotRequest {}
+message Snapshot {
+  uint32 cutoff_unix = 1;
+  repeated Window windows = 2;
+  bool stale = 3;
+  bool samples_unavailable = 4;
+}
+
+message Window {
+  uint32 seconds = 1;
+  repeated Latency timings = 2;
+  repeated ErrorGroup errors = 3;
+  bool incomplete = 4;
+}
+
+message Latency {
+  string service = 1;
+  string operation = 2;
+  // Decimal counts avoid lossy conversion to browser numbers.
+  string count = 3;
+  uint32 p99_us = 4;
+}
+
+message ErrorGroup {
+  string service = 1;
+  string group_id = 2;
+  string count = 3;
+  uint32 first_unix = 4;
+  uint32 last_unix = 5;
+  // Empty fields and sample_unix = 0 mean no representative is available.
+  string exception_type = 6;
+  string exception_message = 7;
+  repeated string frames = 8;
+  uint32 sample_unix = 9;
+}
+
+service Dashboard {
+  rpc GetSnapshot(GetSnapshotRequest) returns (Snapshot);
+}

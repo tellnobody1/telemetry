@@ -1,0 +1,7 @@
+node_modules/
+.spago/
+output/
+output-es/
+dist/
+.build/
+src/Wire.purs

@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: telemetry
+spec:
+  selector:
+    app: telemetry
+  ports:
+    - {name: reports, port: 8125, protocol: UDP}
+    - {name: dashboard, port: 8090, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: telemetry
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: telemetry
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: telemetry
+      containers:
+        - name: collector
+          image: telemetry:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BIND_ADDR
+              value: 0.0.0.0
+            - name: COLLECTOR_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: VM_WRITE_URL
+              value: http://vminsert:8480/insert/0/prometheus/api/v1/import/prometheus
+            - name: VM_QUERY_URL
+              value: http://vmselect:8481/select/0/prometheus/api/v1/query
+            - name: VL_WRITE_URL
+              value: http://vlrouter:9428/insert/jsonline
+            - name: VL_QUERY_URL
+              value: http://vlrouter:9428/select/logsql/query
+          ports:
+            - {containerPort: 8125, protocol: UDP}
+            - {containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 2
+        - name: dashboard
+          image: telemetry-web:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BACKEND
+              value: 127.0.0.1:8080
+          ports:
+            - {containerPort: 8090}
+          readinessProbe:
+            httpGet: {path: /, port: 8090}
+            periodSeconds: 2
