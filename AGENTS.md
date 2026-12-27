@@ -1,6 +1,7 @@
 # Working on telemetry
 
 - At the end of every prompt, commit and push the changes made for that prompt to the current branch. Verify the push before replying. Leave unrelated changes untouched.
+- If SSH authentication to GitHub fails, retry over HTTPS using the signed-in GitHub CLI account via `gh auth git-credential`. Use command-scoped Git settings so the saved remote URL and credential configuration stay unchanged.
 - Run `make help` at the root. Use native development with `make dev`. Docker is optional deployment tooling. Do not publish, change the active Kubernetes cluster or modify shared stores during tests.
 - The backend lives in Unison source under `backend/`. The build compiles all files in one scratch file against a fresh copy of pinned dependencies. Edit the tracked sources, never the private UCM codebase or generated output.
 - Keep the UDP path one-way and bounded. Never persist raw timing events, index exception text as metric labels or wrap a sender SDK into this project. Sample text must be redacted at the source.
