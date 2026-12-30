@@ -5,6 +5,7 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NEA
 import Data.JSDate as Date
 import Data.Maybe (Maybe(..), maybe)
+import Data.Number (floor)
 import Data.Number.Format (toString)
 import Data.String (joinWith)
 import Data.Tuple (Tuple(..))
@@ -18,6 +19,7 @@ import Wire (ErrorGroup, Latency, Snapshot, Window)
 foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
   , warning :: String, sample :: String, count :: String, status :: String
+  , fast :: String, moderate :: String, slow :: String
   }
 
 type State = { snapshot :: Maybe Snapshot, failed :: Boolean }
@@ -138,16 +140,25 @@ matrix windows { title, label, noData } entries identityOf render =
         }
     ]
 
-timing :: Latency -> JSX
-timing measurement =
+duration :: Number -> JSX
+duration us =
   let
-    duration = if measurement.p99Us < 1000.0 then toString measurement.p99Us <> " µs"
-               else toString (measurement.p99Us / 1000.0) <> " ms"
-    count = measurement.count
-  in fragment
-    [ D.strong_ [ text (if count == "0" then "—" else duration) ]
-    , meta (count <> if count == "1" then " timing" else " timings")
-    ]
+    ms = us / 1000.0
+    label
+      | us < 1000.0 = toString us <> " µs"
+      | ms < 1000.0 = toString (floor ms) <> " ms"
+      | otherwise = toString (floor (ms / 1000.0)) <> " s"
+    color
+      | ms < 300.0 = styles.fast
+      | ms < 3000.0 = styles.moderate
+      | otherwise = styles.slow
+  in D.strong { className: color, children: [ text label ] }
+
+timing :: Latency -> JSX
+timing { count, p99Us } = fragment
+  [ if count == "0" then D.strong_ [ text "—" ] else duration p99Us
+  , meta (count <> if count == "1" then " timing" else " timings")
+  ]
 
 failure :: ErrorGroup -> JSX
 failure group = D.details_

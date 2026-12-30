@@ -43,10 +43,25 @@ verify fixture = do
         incomplete = snapshot { windows = map (\w -> w
           { errors = map (_ { count = "0", firstUnix = 0.0 }) w.errors, incomplete = true }) snapshot.windows }
         partial = render (received (Just incomplete) current)
+        checkDuration us color label = do
+          let
+            update w = w { timings = map (_ { p99Us = us }) w.timings }
+            result = render (received (Just (snapshot { windows = map update snapshot.windows })) current)
+          check (contains (Pattern ("<strong class=\"" <> color <> "_")) result
+            && contains (Pattern (">" <> label <> "</strong>")) result)
+            ("Expected " <> color <> " " <> label <> " for " <> show us <> " µs")
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
+      checkDuration 999.0 "fast" "999 µs"
+      checkDuration 1000.0 "fast" "1 ms"
+      checkDuration 299999.0 "fast" "299 ms"
+      checkDuration 300000.0 "moderate" "300 ms"
+      checkDuration 999999.0 "moderate" "999 ms"
+      checkDuration 1000000.0 "moderate" "1 s"
+      checkDuration 2999999.0 "moderate" "2 s"
+      checkDuration 3000000.0 "slow" "3 s"
       for_ [ "Live updates every 10 seconds", "2025-01-01 12:00:00 UTC", "Incomplete coverage for 1 hour."
            , "5 min", "1 hour", "24 hours", "checkout", "billing", "pay"
-           , "1000 ms", "100 ms", "10 ms", "0 µs", "9007199254740993 timings"
+           , "1 s", "100 ms", "10 ms", "0 µs", "9007199254740993 timings"
            , "1 error", "5 errors", "17 errors", "card", "Timeout"
            , "First 2025-01-01 11:40:00 UTC", "Last 2025-01-01 11:58:00 UTC"
            , "Example 2025-01-01 11:58:00 UTC", "&lt;request&gt; expired"
