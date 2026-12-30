@@ -6,6 +6,7 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
+import java.util.HashSet;
 
 public final class TelemetryTest {
     private static Report receive(DatagramSocket socket) throws Exception {
@@ -65,6 +66,22 @@ public final class TelemetryTest {
                 throw new AssertionError("Unexpected report after close");
             } catch (SocketTimeoutException expected) {
                 // No report.
+            }
+
+            // Shutdown must finish the burst even if the closing thread is interrupted.
+            socket.setSoTimeout(2000);
+            var burst = new Telemetry("test", loopback.getHostAddress(), socket.getLocalPort());
+            try (burst) {
+                for (int i = 0; i < 16; i++) burst.timing("burst", i * 1000L);
+                Thread.currentThread().interrupt();
+            }
+            assert Thread.interrupted();
+            burst.close();
+            var durations = new HashSet<Integer>();
+            for (int i = 0; i < 16; i++) {
+                var timing = receive(socket).getTiming();
+                assert timing.getOperation().equals("burst");
+                assert durations.add(timing.getDurationUs());
             }
         }
         try (var offline = new Telemetry("test", "[invalid]", 8125)) {

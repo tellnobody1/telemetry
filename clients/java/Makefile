@@ -19,9 +19,9 @@ $(client): $(proto) $(sources) $(protobuf) Makefile
 	rm -rf $(build)/generated $(build)/classes
 	mkdir -p $(build)/generated $(build)/classes
 	protoc -I../../proto --java_out=$(build)/generated $(proto)
-	javac --release 17 -cp $(protobuf) -d $(build)/classes $(sources) $(build)/generated/telemetry/v1/*.java
+	javac --release 25 -cp $(protobuf) -d $(build)/classes $(sources) $(build)/generated/telemetry/v1/*.java
 	jar --create --file $@ -C $(build)/classes .
 
 test: $(client)
-	javac --release 17 -encoding UTF-8 -cp $(protobuf):$(client) -d $(build)/test $(tests)
+	javac --release 25 -encoding UTF-8 -cp $(protobuf):$(client) -d $(build)/test $(tests)
 	java -ea -cp $(build)/test:$(protobuf):$(client) telemetry.client.TelemetryTest
