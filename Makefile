@@ -1,5 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark check-deploy
+.PHONY: java test-java
 SOURCES := $(wildcard backend/*.u)
 RUNTIME := .build/ucm/unison/unisonrt
 
@@ -13,6 +14,8 @@ help:
 	  'make build        Compile both backend and frontend' \
 	  'make run          Start the backend with configured store URLs' \
 	  'make test         Unison unit checks and PureScript fixture tests' \
+	  'make java         Build the Java UDP client JAR' \
+	  'make test-java    Test the Java client over loopback UDP' \
 	  'make integration  Exercise real persistence, rolling windows and collector loss' \
 	  'make benchmark    Measure the running local dev service' \
 	  'make check-deploy Render optional deployment configs'
@@ -60,6 +63,12 @@ demo:
 test: .build/verify.uc
 	$(RUNTIME) .build/verify.uc
 	$(MAKE) -C web test
+
+java:
+	$(MAKE) -C clients/java
+
+test-java:
+	$(MAKE) -C clients/java test
 
 integration: build
 	./tests/windows.sh

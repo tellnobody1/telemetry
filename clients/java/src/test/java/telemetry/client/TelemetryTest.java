@@ -1,0 +1,75 @@
+package telemetry.client;
+
+import telemetry.v1.Report;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.SocketTimeoutException;
+
+public final class TelemetryTest {
+    private static Report receive(DatagramSocket socket) throws Exception {
+        var packet = new DatagramPacket(new byte[1201], 1201);
+        socket.receive(packet);
+        assert packet.getLength() <= 1200;
+        return Report.parser().parseFrom(packet.getData(), 0, packet.getLength());
+    }
+
+    public static void main(String[] args) throws Exception {
+        var loopback = InetAddress.getLoopbackAddress();
+        try (var socket = new DatagramSocket(0, loopback)) {
+            socket.setSoTimeout(2000);
+            var service = "s".repeat(96);
+            var client = new Telemetry(service, loopback.getHostAddress(), socket.getLocalPort(), "app.");
+            try (client) {
+                client.timing("invalid label", 1000);
+                client.timing("negative", -1);
+                client.failure("g".repeat(97), new Exception());
+                client.timing("http.GET:/files_v1-2", 999);
+                var report = receive(socket);
+                assert report.getService().equals(service);
+                assert report.hasTiming() && !report.hasFailure();
+                assert report.getTiming().getOperation().equals("http.GET:/files_v1-2");
+                assert report.getTiming().hasDurationUs() && report.getTiming().getDurationUs() == 0;
+
+                client.timing("read", 2_345_678);
+                assert receive(socket).getTiming().getDurationUs() == 2345;
+                client.timing("read", Long.MAX_VALUE);
+                assert Integer.toUnsignedLong(receive(socket).getTiming().getDurationUs()) == 0xffff_ffffL;
+
+                var error = new IllegalStateException("sensitive", new Exception("sensitive cause"));
+                var longFrame = new StackTraceElement("app.A", "🧪".repeat(200), "sensitive", 1);
+                error.setStackTrace(new StackTraceElement[] {
+                        new StackTraceElement("third.party", "hidden", "sensitive", 1),
+                        new StackTraceElement("app.Store", "read", "sensitive", 42),
+                        longFrame, longFrame, longFrame
+                });
+                client.failure("g".repeat(96), error);
+                var failure = receive(socket).getFailure();
+                assert failure.getGroupId().equals("g".repeat(96));
+                assert failure.getExceptionType().equals("java.lang.IllegalStateException");
+                assert failure.hasExceptionMessage() && failure.getExceptionMessage().isEmpty();
+                assert failure.getFramesCount() == 3;
+                assert failure.getFrames(0).equals("app.Store.read:42");
+                assert failure.getFrames(1).equals("app.A." + "🧪".repeat(58));
+
+                // A startup failure can be followed immediately by process shutdown.
+                client.failure("startup", new Exception("sensitive"));
+            }
+            var startup = receive(socket).getFailure();
+            assert startup.getGroupId().equals("startup") && startup.getFramesCount() == 0;
+            client.timing("closed", 1234);
+            socket.setSoTimeout(100);
+            try {
+                receive(socket);
+                throw new AssertionError("Unexpected report after close");
+            } catch (SocketTimeoutException expected) {
+                // No report.
+            }
+        }
+        try (var offline = new Telemetry("test", "[invalid]", 8125)) {
+            for (int i = 0; i < 4096; i++) offline.timing("work", i);
+        }
+        System.out.println("Java UDP telemetry tests passed");
+    }
+}

@@ -18,7 +18,7 @@ Development runs directly on the host. The build fetches checksum-pinned Unison 
 
 ## Send a report
 
-[telemetry.proto](proto/telemetry.proto) is the Edition 2026 contract for future publisher libraries. Send the raw serialization of one `telemetry.v1.Report` in each UDP datagram. There is no length prefix, handshake, acknowledgment or retry. For example, in Bash with UDP redirection enabled, these commands publish a 200 ms timing.
+[telemetry.proto](proto/telemetry.proto) is the Edition 2026 contract for publishers. Send the raw serialization of one `telemetry.v1.Report` in each UDP datagram. There is no length prefix, handshake, acknowledgment or retry. For example, in Bash with UDP redirection enabled, these commands publish a 200 ms timing.
 
 ```bash
 printf '%s\n' 'service: "checkout" timing { operation: "pay" duration_us: 200000 }' |
@@ -31,6 +31,30 @@ printf '%s\n' 'service: "checkout" timing { operation: "pay" duration_us: 200000
 - Include the exception type, message and up to three application frames. Redact sensitive text **before** sending. Shorten the sample if necessary while keeping the identifier stable. The server rejects invalid UTF-8, multiple payloads, malformed lengths, oversized packets and excessive frames. Unknown varint, fixed-width and length-delimited fields are skipped.
 
 Use a trusted private network. Anyone who can reach UDP can submit reports under any service name. Anyone with HTTP access can read example text. Restrict both ports and the database endpoints. The application does not authenticate or encrypt traffic. UDP may lose, reorder or duplicate reports. Counts and percentiles describe accepted reports, including any duplicates delivered to the receiver.
+
+### Java client
+
+Run `make java` with JDK 17+ and protoc 37.1. Add both `.build/java/telemetry-client.jar` and `.build/java/protobuf-java-4.37.1.jar` to your classpath. To integrate from a Git submodule, compile [the Java source](clients/java/src/main/java) alongside Java bindings generated from `proto/telemetry.proto` with the matching Protobuf runtime.
+
+Share one thread-safe client per service. Close it at shutdown. The optional fourth argument limits stack frames to your package.
+
+```java
+import telemetry.client.Telemetry;
+
+try (var telemetry = new Telemetry("checkout", "127.0.0.1", 8125, "com.example.")) {
+    long start = System.nanoTime();
+    try {
+        pay();
+    } catch (Exception error) {
+        telemetry.failure("payment.failed", error);
+        throw error;
+    } finally {
+        telemetry.timing("pay", System.nanoTime() - start);
+    }
+}
+```
+
+The client sends an explicit empty exception message, the exception type and up to three class, method and line references. Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum. A daemon thread handles DNS and UDP. If its 1,024-packet queue fills, new reports are dropped. Closing allows up to 250 ms to drain.
 
 ## How the numbers work
 
@@ -66,6 +90,7 @@ Use complete endpoint URLs without query strings. Set `-retentionPeriod=25h` on 
 | Command | Evidence |
 | --- | --- |
 | `make test` | Unison decoder, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
 | `make integration` | Disposable native databases and collectors on loopback, chronological windows, late and repeated writes, store restarts, stale results, two collectors, a crash and graceful drain |
 | `make demo` | End-to-end UDP and browser check on a running development server |
 | `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Test data stays visible until expiry. |
