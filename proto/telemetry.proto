@@ -61,4 +61,6 @@ message ErrorGroup {
 
 service Dashboard {
   rpc GetSnapshot(GetSnapshotRequest) returns (Snapshot);
+  // Sends the current snapshot followed by each refresh, including stale data.
+  rpc WatchSnapshots(GetSnapshotRequest) returns (stream Snapshot);
 }

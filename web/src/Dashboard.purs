@@ -62,7 +62,12 @@ view { snapshot, failed } = D.main
   , children:
       [ D.header_
           [ D.h1_ [ text "Telemetry" ]
-          , D.span { className: styles.status, children: [ text "Refreshes every 10 seconds" ] }
+          , D.span { className: styles.status, children: [ text case snapshot of
+              _ | failed -> "Updates interrupted"
+              Nothing -> "Connecting…"
+              Just current | current.stale -> "Metrics delayed"
+              Just _ -> "Live updates every 10 seconds"
+            ] }
           ]
       , case snapshot of
           Nothing | failed -> notice "Telemetry unavailable. Retrying automatically."
@@ -78,7 +83,7 @@ snapshotView failed snapshot =
     missing = map windowLabel (Array.filter _.incomplete windows)
   in fragment
     [ D.p_ [ text ("Snapshot cutoff " <> timestamp snapshot.cutoffUnix) ]
-    , if failed then notice "Refresh failed. Showing stale data until the next successful refresh."
+    , if failed then notice "Showing stale data until updates resume."
       else if snapshot.stale then notice "Metrics unavailable. Showing stale data from the last successful snapshot."
       else empty
     , if Array.null missing then empty

@@ -2,36 +2,57 @@ module Main (main) where
 
 import Prelude
 import Connect.Client as Connect
-import Control.Monad.Rec.Class (forever)
+import Control.Alt ((<|>))
 import Dashboard (initial, received, view)
-import Data.Either (Either(..))
 import Data.Foldable (for_)
-import Data.Maybe (Maybe(..))
+import Data.JSDate as Date
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Effect.Aff (Milliseconds(..), attempt, delay, error, forkAff, joinFiber, killFiber, launchAff, launchAff_, supervise)
+import Effect.Aff (Aff, Milliseconds(..), apathize, delay, error, killFiber, launchAff, launchAff_, parallel, sequential)
 import Effect.Class (liftEffect)
+import Effect.Ref as Ref
 import React.Basic.DOM.Client (createRoot, renderRoot)
 import React.Basic.Hooks as React
 import Web.DOM.NonElementParentNode (getElementById)
 import Web.HTML (window)
 import Web.HTML.HTMLDocument (toNonElementParentNode)
 import Web.HTML.Window (document)
-import Wire (getSnapshot)
+import Wire (Snapshot, watchSnapshots)
+
+subscribe :: (Maybe Snapshot -> Effect Unit) -> Aff Unit
+subscribe notify = connect 1000.0
+  where
+  now = Date.getTime <$> Date.now
+  options = Connect.defaultOptions { baseUrl = "." }
+  silence = 30000.0
+  connect backoff = do
+    opened <- liftEffect now
+    lastMessage <- liftEffect $ Ref.new Nothing
+    let
+      stream = Connect.serverStream options watchSnapshots {} \snapshot -> liftEffect do
+        timestamp <- now
+        Ref.write (Just timestamp) lastMessage
+        notify (Just snapshot)
+      -- Even an idle collector sends a snapshot every ten seconds.
+      watchdog timeout = do
+        delay (Milliseconds timeout)
+        last <- liftEffect $ fromMaybe opened <$> Ref.read lastMessage
+        timestamp <- liftEffect now
+        let elapsed = timestamp - last
+        when (elapsed >= 0.0 && elapsed < silence) $ watchdog (silence - elapsed)
+    -- Cancel the losing fiber, aborting the fetch if the stream goes silent.
+    sequential (parallel (apathize stream) <|> parallel (watchdog silence))
+    liftEffect $ notify Nothing
+    wait <- liftEffect $ maybe backoff (const 1000.0) <$> Ref.read lastMessage
+    delay (Milliseconds wait)
+    connect (min 10000.0 (wait * 2.0))
 
 dashboard :: React.Component Unit
 dashboard = React.component "Dashboard" \_ -> React.do
   Tuple state update <- React.useState initial
   React.useEffectOnce do
-    -- Start each interval before the request to avoid drift. Keep one request in flight.
-    fiber <- launchAff $ supervise $ forever do
-      tick <- forkAff (delay (Milliseconds 10000.0))
-      -- Resolve the RPC under the same directory as the dashboard assets.
-      response <- attempt (Connect.call (Connect.defaultOptions { baseUrl = ".", timeout = 8000 }) getSnapshot {})
-      liftEffect $ update $ received case response of
-        Right (Right snapshot) -> Just snapshot
-        _ -> Nothing
-      joinFiber tick
+    fiber <- launchAff $ subscribe (update <<< received)
     pure $ launchAff_ $ killFiber (error "Dashboard unmounted") fiber
   pure (view state)
 

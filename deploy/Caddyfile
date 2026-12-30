@@ -5,7 +5,7 @@
 }
 
 :8090 {
-	@backend path /ready /telemetry.v1.Dashboard/GetSnapshot
+	@backend path /ready /telemetry.v1.Dashboard/GetSnapshot /telemetry.v1.Dashboard/WatchSnapshots
 	handle @backend {
 		header Cache-Control "no-store"
 		reverse_proxy {$BACKEND:backend:8080} {

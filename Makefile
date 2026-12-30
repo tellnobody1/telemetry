@@ -16,7 +16,7 @@ help:
 	  'make test         Unison unit checks and PureScript fixture tests' \
 	  'make java         Build the Java UDP client JAR' \
 	  'make test-java    Test the Java client over loopback UDP' \
-	  'make integration  Exercise real persistence, rolling windows and collector loss' \
+	  'make integration  Exercise storage, rolling windows, collector loss and streaming' \
 	  'make benchmark    Measure the running local dev service' \
 	  'make check-deploy Render optional deployment configs'
 
@@ -73,6 +73,7 @@ test-java:
 integration: build
 	./tests/windows.sh
 	./tests/distributed.sh
+	./tests/stream.sh
 
 benchmark: web
 	./scripts/benchmark.sh

@@ -8,8 +8,8 @@
             "aff",
             "arrays",
             "connectrpc",
+            "control",
             "effect",
-            "either",
             "foldable-traversable",
             "js-date",
             "maybe",
@@ -19,8 +19,8 @@
             "react-basic",
             "react-basic-dom",
             "react-basic-hooks",
+            "refs",
             "strings",
-            "tailrec",
             "tuples",
             "web-dom",
             "web-html"
@@ -725,7 +725,7 @@
     "extra_packages": {
       "connectrpc": {
         "git": "https://github.com/tellnobody1/purescript-connectrpc.git",
-        "ref": "9e7c5120e82a3bc3ee7da6252b966510c59e03a4"
+        "ref": "cb5c8604f706a9f9964ac68e27ae7534ab3b21c8"
       },
       "protobuf": {
         "git": "https://github.com/zero-deps/purescript-protobuf.git",
@@ -869,7 +869,7 @@
     "connectrpc": {
       "type": "git",
       "url": "https://github.com/tellnobody1/purescript-connectrpc.git",
-      "rev": "9e7c5120e82a3bc3ee7da6252b966510c59e03a4",
+      "rev": "cb5c8604f706a9f9964ac68e27ae7534ab3b21c8",
       "dependencies": [
         "aff",
         "aff-promise",
@@ -880,6 +880,7 @@
         "control",
         "effect",
         "either",
+        "encoding",
         "foldable-traversable",
         "foreign-object",
         "js-abort-controller",
@@ -889,7 +890,8 @@
         "prelude",
         "protobuf",
         "record",
-        "strings"
+        "strings",
+        "tailrec"
       ]
     },
     "console": {

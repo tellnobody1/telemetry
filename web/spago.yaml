@@ -6,8 +6,8 @@ package:
     - aff
     - arrays
     - connectrpc
+    - control
     - effect
-    - either
     - foldable-traversable
     - js-date
     - maybe
@@ -17,8 +17,8 @@ package:
     - react-basic
     - react-basic-dom
     - react-basic-hooks
+    - refs
     - strings
-    - tailrec
     - tuples
     - web-dom
     - web-html
@@ -34,7 +34,7 @@ workspace:
   extraPackages:
     connectrpc:
       git: https://github.com/tellnobody1/purescript-connectrpc.git
-      ref: 9e7c5120e82a3bc3ee7da6252b966510c59e03a4
+      ref: cb5c8604f706a9f9964ac68e27ae7534ab3b21c8
     protobuf:
       git: https://github.com/zero-deps/purescript-protobuf.git
       ref: 82786282d9cc46f747f527b1d8090c98459d4e64

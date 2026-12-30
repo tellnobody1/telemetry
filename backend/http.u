@@ -1,0 +1,52 @@
+-- The stock HTTP handler accepts a buffered response or a WebSocket upgrade.
+-- Keep the library's request decoder and HTTP codecs, but also let a handler
+-- write chunks directly on its connection, with backpressure on each write.
+structural type HttpReply
+  = Buffered HttpResponse
+  | Chunked Headers ((Bytes ->{IO, Exception, Threads} ()) ->{IO, Exception, Threads} ())
+
+httpConnection : (HttpRequest ->{IO, Exception} HttpReply) -> Socket ->{IO, Exception, Threads} ()
+httpConnection route socket =
+  conn = Threads.interruptibleConnection (Connection.socket socket)
+  idle = Duration.seconds +15
+  send bytes = Threads.timeout idle do Threads.cancellable do Socket.send socket bytes
+  close = HttpResponse.addHeader "Connection" "close"
+  respond = HttpResponse.encode >> send
+  chunk bytes =
+    if Bytes.isEmpty bytes then ()
+    else
+      size = required "invalid chunk size" (Nat.toTextBase 16 (Bytes.size bytes))
+      send (Text.toUtf8 size Bytes.++ 0xs0d0a Bytes.++ bytes Bytes.++ 0xs0d0a)
+  serve leftover =
+    match Threads.tryScope do Threads.timeout idle do
+      Decode.fromConnectionPartial conn do
+        if Bytes.isEmpty leftover then () else Decode.remit leftover
+        HttpRequest.decode()
+    with
+      Left _ -> respond (close HttpResponse.badRequest)
+      Right (rest, request) ->
+        http11 = match HttpRequest.version request with
+          Version 1 1 -> true
+          _ -> false
+        match Exception.catch do route request with
+          Left _ -> respond (close HttpResponse.error)
+          Right (Buffered response) ->
+            requestedClose = List.any (s -> Text.toLowercase s == "close") (Headers.getCommaDelimitedValues "connection" (HttpRequest.headers request))
+            if requestedClose || not http11 then respond (close response)
+            else
+              respond response
+              if not (Bytes.isEmpty rest) then serve rest
+              else match Threads.tryScope do Threads.timeout idle (Connection.receiver conn) with
+                Right more | not (Bytes.isEmpty more) -> serve more
+                _ -> ()
+          Right (Chunked headers produce) ->
+            if not http11 then respond (close HttpResponse.badRequest)
+            else
+              head = HttpResponse (Status 200 "OK") Version.http11 headers (Body Bytes.empty)
+              send (HttpResponse.encodeNoBody (close (HttpResponse.addHeader "Transfer-Encoding" "chunked" head)))
+              -- This response owns the connection. Cancel a producer waiting
+              -- for its next value immediately when the browser disconnects.
+              match Threads.race (Connection.receiver conn) (do produce chunk) with
+                Left _ -> ()
+                Right _ -> send 0xs300d0a0d0a
+  serve Bytes.empty

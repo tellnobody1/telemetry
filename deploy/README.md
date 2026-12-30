@@ -1,6 +1,6 @@
 # Deployment
 
-Run these commands from the repository root. Local development uses the [root Makefile](../Makefile). Deployment requires Linux containers. The browser gets the built files from Caddy and calls the same origin at `/telemetry.v1.Dashboard/GetSnapshot`. A GET to `/ready` checks the collector.
+Run these commands from the repository root. Local development uses the [root Makefile](../Makefile). Deployment requires Linux containers. The browser gets the built files from Caddy and opens a same-origin ConnectRPC stream at `/telemetry.v1.Dashboard/WatchSnapshots`. A GET to `/ready` checks the collector.
 
 Use trusted private networks. These examples provide no TLS or application authentication. Restrict UDP input and HTTP dashboard access to approved sources. For published Docker ports, enforce restrictions [where forwarded container traffic is filtered](https://docs.docker.com/engine/network/firewall-iptables/). Synchronize host clocks.
 
@@ -15,10 +15,18 @@ docker build --target from-source -t telemetry:combined .
 
 This target builds both components inside Docker. Configure the four store URLs
 as in [compose.yaml](compose.yaml). Send private UDP traffic to port 8125 and
-proxy HTTP to port 8080. The web assets and snapshot request resolve relative to
+proxy HTTP to port 8080. The web assets and RPC paths resolve relative to
 the page. For a mount such as `/telemetry/`, redirect the bare prefix to the
 trailing-slash URL and strip the prefix before forwarding. Authenticate the whole
-mount, including the POST to `telemetry.v1.Dashboard/GetSnapshot`.
+mount, including POSTs to `telemetry.v1.Dashboard/WatchSnapshots` and
+`telemetry.v1.Dashboard/GetSnapshot`.
+
+Forward the stream over HTTP/1.1 to the collector. Disable response buffering
+for `WatchSnapshots` and allow long-lived responses. A snapshot normally
+arrives every ten seconds. Allow more than 30 seconds of upstream idle time.
+After deployment check that the cutoff advances on the open page and that
+one POST remains open across several updates. The unary `GetSnapshot` route
+is still used by probes.
 
 If callers could reach the collector directly, set `TELEMETRY_PROXY_TOKEN` to a
 random secret and have the trusted proxy overwrite `X-Telemetry-Proxy-Token` with
@@ -74,7 +82,7 @@ curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://10.20.0.11:8090/
 
 To add a collector, start the same project with `COMPOSE_PROFILES=` on another host and add its A record. To retire it, remove the record, wait for DNS and proxy convergence, then stop the backend gracefully. Keep both storage profiles running.
 
-[Envoy](https://www.envoyproxy.io/docs/envoy/latest/configuration/listeners/udp_filters/udp_proxy/#load-balancing-and-unhealthy-host-handling) refreshes DNS and checks HTTP readiness even for UDP targets. Each packet goes to one healthy backend. Dashboard requests use fresh upstream connections. The pinned Envoy version warns about the UDP `cluster` option. Its replacement matcher is marked experimental. Revalidate before upgrading.
+[Envoy](https://www.envoyproxy.io/docs/envoy/latest/configuration/listeners/udp_filters/udp_proxy/#load-balancing-and-unhealthy-host-handling) refreshes DNS and checks HTTP readiness even for UDP targets. Each packet goes to one healthy backend. Each dashboard stream stays on one collector until it ends. On reconnect the proxy can choose another healthy collector. The pinned Envoy version warns about the UDP `cluster` option. Its replacement matcher is marked experimental. Revalidate before upgrading.
 
 Point publishers at a reachable Envoy host. A publisher pinned to a failed **proxy host** needs a surviving entry point such as an independently managed private virtual IP. Collector failover assumes that the proxy receiving the datagrams remains reachable.
 

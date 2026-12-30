@@ -11,8 +11,35 @@ checkP99 counts size exact =
   require (n == size) "unexpected count"
   require (((95 * exact) <= (100 * actual)) && ((100 * actual) <= (105 * exact))) "p99 outside tolerance"
 
+checkConnect : '{IO, Exception} ()
+checkConnect = do
+  bad input = match Exception.catch do Connect.request 2 input with
+    Left _ -> ()
+    Right _ -> Exception.raiseGeneric "accepted invalid stream request" input
+  List.foreach bad [Bytes.empty,0xs00000000,0xs0000000001,0xs0100000000,0xs0200000000,0xs0000000003010203,0xs00000000000000000000]
+  require (Connect.request 0 0xs0000000000 == Bytes.empty) "empty message"
+  invalidDeadline t = match Exception.catch do Connect.deadline (Headers.singleton "Connect-Timeout-Ms" t) with
+    Left _ -> ()
+    Right _ -> Exception.raiseGeneric "accepted invalid timeout" t
+  List.foreach invalidDeadline ["", "-1", "+1", "1.5", "10000000000"]
+  -- A finite RPC with different input and output types exercises the adapter
+  -- independently of the dashboard and must end with exactly one success frame.
+  req = HttpRequest.post (URI.parse "http://localhost/example.Watch") (Body 0xs00000000026869)
+  request = HttpRequest.setHeader "Content-Type" ["application/connect+proto"] req
+  handler input send =
+    send (Text.size input)
+    send 256
+    None
+  match Connect.serverStream 2 Text.fromUtf8 Bytes.encodeNat32be handler request with
+    Buffered _ -> Exception.raiseGeneric "expected a streaming response" ()
+    Chunked _ produce ->
+      output = IO.ref Bytes.empty
+      Threads.run do produce (bytes -> IO.ref.modify output (acc -> acc Bytes.++ bytes))
+      require (Ref.read output == 0xs00000000040000000200000000040000010002000000027b7d) "stream envelope mismatch"
+
 verify : '{IO, Exception} ()
 verify = do
+  !checkConnect
   -- Independent input produced by protoc for service foo, operation bar, 2026 us.
   fixture = Bytes.fromList.impl [10,3,102,111,111,18,8,10,3,98,97,114,16,234,15]
   match decodeReport (pack [fixture, uint 20 10000, blob 21 Bytes.empty]) with
@@ -63,4 +90,4 @@ verify = do
   require (coverageGap 600 300 [run "a" 0 29 600 1]) "gap hidden by later heartbeat"
   require (coverageGap 600 300 []) "missing collectors"
   require ((slot 599 == 590) && (slot 600 == 600)) "boundary"
-  printLine "PASS: wire, groups, sampling, 3 windows, p99 boundaries and coverage"
+  printLine "PASS: Connect streams, wire, groups, sampling, 3 windows, p99 boundaries and coverage"

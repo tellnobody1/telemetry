@@ -60,19 +60,47 @@ publish stores source end stopping pending data =
   else ()
   next
 
--- The same snapshot is served to all viewers. Fetch in the background so a
--- slow or unavailable database never blocks UDP or a browser request.
-refreshLoop : Stores -> Ref {IO} Snapshot -> Nat ->{IO, Exception, Threads} ()
+-- One writer replaces the value and its wakeup together, then signals the
+-- old promise. Readers cannot miss a refresh between sending and waiting.
+-- A slow reader always picks up the latest value without a per-client queue.
+structural type SnapshotState = Starting | Unavailable | Current Snapshot
+structural type SnapshotCache = SnapshotCache SnapshotState (Promise ())
+
+snapshotValue : Snapshot ->{IO, Exception} Snapshot
+snapshotValue = cases
+  Snapshot cutoff windows stale missing ->
+    expired = !epoch >= (cutoff + 30)
+    Snapshot cutoff windows (stale || expired) missing
+
+watchSnapshots : Ref {IO} SnapshotCache -> () -> (Snapshot ->{IO, Exception, Threads} ()) ->{IO, Exception, Threads} Optional Text
+watchSnapshots cache _ send =
+  (SnapshotCache state changed) = Ref.read cache
+  next = do
+    Threads.read changed
+    watchSnapshots cache () send
+  match state with
+    Starting -> !next
+    Unavailable -> Some "unavailable"
+    Current snapshot ->
+      send (snapshotValue snapshot)
+      !next
+
+refreshLoop : Stores -> Ref {IO} SnapshotCache -> Nat ->{IO, Exception, Threads} ()
 refreshLoop stores cache previous =
   -- Leave seven seconds for interval writes and VictoriaMetrics visibility.
   -- Keep advancing in ten-second steps, even during complete silence.
   cutoff = slot (!epoch - 7)
   if cutoff > previous then
-    match Exception.catch do Threads.scope do refresh stores cutoff with
-      Right snapshot -> Ref.write cache snapshot
+    (SnapshotCache last changed) = Ref.read cache
+    value = match Exception.catch do Threads.scope do refresh stores cutoff with
+      Right snapshot -> Current snapshot
       Left _ ->
         printLine "Metrics read failed. Retaining the last successful snapshot."
-        IO.ref.modify cache (cases Snapshot t windows _ missing -> Snapshot t windows true missing)
+        match last with
+          Current (Snapshot t windows _ missing) -> Current (Snapshot t windows true missing)
+          _ -> Unavailable
+    Ref.write cache (SnapshotCache value (Promise.new()))
+    Promise.write_ changed ()
   else ()
   Threads.sleep (Duration.milliseconds +250)
   refreshLoop stores cache cutoff
@@ -87,7 +115,12 @@ asset mime filename =
   if FilePath.exists path then content mime (FilePath.readFile path)
   else HttpResponse.notFound
 
-serveRequest : Text -> Ref {IO} Snapshot -> Ref {IO} Boolean -> HttpRequest ->{IO, Exception} HttpResponse
+decodeGetSnapshot : Bytes ->{Exception} ()
+decodeGetSnapshot bytes =
+  _ = wireFields bytes
+  ()
+
+serveRequest : Text -> Ref {IO} SnapshotCache -> Ref {IO} Boolean -> HttpRequest ->{IO, Exception} HttpReply
 serveRequest token cache ready request =
   path = URI.Path.toText (URI.path (HttpRequest.uri request))
   headers = HttpRequest.headers request
@@ -96,28 +129,26 @@ serveRequest token cache ready request =
     _ -> false
   match (HttpRequest.method request, path) with
     (Method.GET, "/ready") ->
-      if Ref.read ready then content "text/plain" (Text.toUtf8 "ready") else HttpResponse.error
-    _ | (token != "") && not trusted -> HttpResponse.notFound
-    (Method.GET, "/") -> asset "text/html; charset=utf-8" "index.html"
-    (Method.GET, "/app.js") -> asset "text/javascript; charset=utf-8" "app.js"
-    (Method.GET, "/app.css") -> asset "text/css; charset=utf-8" "app.css"
+      Buffered (if Ref.read ready then content "text/plain" (Text.toUtf8 "ready") else HttpResponse.error)
+    _ | (token != "") && not trusted -> Buffered HttpResponse.notFound
+    (Method.GET, "/") -> Buffered (asset "text/html; charset=utf-8" "index.html")
+    (Method.GET, "/app.js") -> Buffered (asset "text/javascript; charset=utf-8" "app.js")
+    (Method.GET, "/app.css") -> Buffered (asset "text/css; charset=utf-8" "app.css")
+    (Method.POST, "/telemetry.v1.Dashboard/WatchSnapshots") ->
+      Connect.serverStream 1200 decodeGetSnapshot snapshotBytes (watchSnapshots cache) request
     (Method.POST, "/telemetry.v1.Dashboard/GetSnapshot") ->
       mime = Headers.getValues "content-type" headers
       bytes = Body.toBytes (HttpRequest.body request)
       valid = if Bytes.size bytes > 1200 then false
-        else match Exception.catch do wireFields bytes with
+        else match Exception.catch do decodeGetSnapshot bytes with
           Left _ -> false
           Right _ -> true
-      if (not (List.any (s -> s == "application/proto") mime)) || not valid then HttpResponse.badRequest
+      if (not (List.any (s -> s == "application/proto") mime)) || not valid then Buffered HttpResponse.badRequest
       else
-        snapshot = Ref.read cache
-        match snapshot with
-          Snapshot 0 _ _ _ -> HttpResponse.error
-          Snapshot cutoff windows stale missing ->
-            expired = !epoch >= (cutoff + 30)
-            value = Snapshot cutoff windows (stale || expired) missing
-            content "application/proto" (snapshotBytes value)
-    _ -> HttpResponse.notFound
+        match Ref.read cache with
+          SnapshotCache (Current snapshot) _ -> Buffered (content "application/proto" (snapshotBytes (snapshotValue snapshot)))
+          _ -> Buffered HttpResponse.error
+    _ -> Buffered HttpResponse.notFound
 
 main : '{IO, Exception} ()
 main = do
@@ -130,14 +161,13 @@ main = do
   stores = !connections
   id = node ++ "-" ++ Bytes.toBase16.text (IO.randomBytes 12)
   socket = UDP.serverSocket (required "expected IP address" (IpAddress.fromText bind)) udp
-  config = server.Config.Config (Some (HostName bind)) (Port.number http) None (Some 15)
   ready = IO.ref false
-  cache = IO.ref (Snapshot 0 Bytes.empty true true)
+  cache = IO.ref (SnapshotCache Starting (Promise.new()))
   Threads.run do
     born = slot !epoch
     source = identity id born
     buffer = IO.ref (Buffer born Map.empty)
-    server.forkServer config (req -> Left (serveRequest token cache ready req))
+    Threads.fork_ do Tcp.serve (Some (HostName bind)) (Port.number http) (httpConnection (serveRequest token cache ready))
     Ref.write ready true
     worker = concurrent.fork do
       match Exception.catch do listen socket buffer with

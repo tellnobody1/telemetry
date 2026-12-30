@@ -1,6 +1,6 @@
 # Telemetry
 
-Find recurring exceptions and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A Unison service receives Protobuf datagrams and publishes ten-second summaries. A PureScript dashboard reads one combined snapshot every ten seconds.
+Find recurring exceptions and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A Unison service receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
 
 ## Run locally
 
@@ -10,7 +10,7 @@ Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Ba
 make dev
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make demo` to send eight timing reports and three instances of one error. Watch for `demo.checkout` after the current interval closes. Allow up to about 27 seconds for the interval, storage visibility and browser polling. Delayed database writes may take another refresh.
+Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make demo` to send eight timing reports and three instances of one error. Watch for `demo.checkout` after the current interval closes. Allow about 7–17 seconds for the interval to close and the data to become visible, plus query and network time. Delayed database writes may take another refresh.
 
 Press Ctrl-C to flush the foreground collector. Alternatively, `make start` runs the whole stack in the background on the default loopback ports. Use `make status` to check it and `make stop` to drain the background collector and stop both databases. Their data stays under `.build/stores/data/` for the next run.
 
@@ -60,7 +60,9 @@ Each report runs a synchronous UDP send on a JDK 25 virtual thread, sharing one 
 
 ## How the numbers work
 
-Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. The stored timestamp is the right edge of each interval. All three views use the same cutoff. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend. The browser uses unary ConnectRPC at `/telemetry.v1.Dashboard/GetSnapshot` with `application/proto`.
+Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. The stored timestamp is the right edge of each interval. All three views use the same cutoff. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
+
+The dashboard opens one `WatchSnapshots` server stream (`application/connect+proto`). It receives the current snapshot when available and another on every refresh, including idle intervals and stale results. Slow readers skip intermediate snapshots. On disconnection or 30 seconds of silence the browser marks retained data stale and reconnects automatically. Retries back off from one to ten seconds. The unary `GetSnapshot` RPC (`application/proto`) remains available for one-off reads. Both methods use the same cache and [Protobuf contract](proto/telemetry.proto).
 
 **Latency.** Positive durations use 16 logarithmic bins per factor of two. Zero has its own bin. VictoriaMetrics sums counts by service, operation and bin across all collectors and matching intervals. Unison selects rank `ceil(0.99 × count)` from those totals and returns the rounded geometric bin center. This keeps the estimate within ±5% of the received values, even with unequal collector volumes. Empty windows omit the timing. Raw durations never enter storage.
 
@@ -88,13 +90,19 @@ Each process aggregates by receive time in half-open ten-second intervals. For a
 
 Use complete endpoint URLs without query strings. Set `-retentionPeriod=25h` on both databases. Use `-dedup.minScrapeInterval=1ms` for the immutable metrics points and the short query latency offset in the supplied configurations. Distinct collectors have distinct labels. A replay of the same summary uses identical labels and millisecond timestamps. The numeric write format is Prometheus text with discrete scale-4 bins, which permits this explicit replay policy. The publisher and browser protocols both use Protobuf.
 
+## Adding a server stream
+
+Declare an RPC returning `stream` in the contract. In the corresponding POST route, pass the request size limit, decoder, encoder and handler to [`Connect.serverStream`](backend/connect.u). The handler sends each result through the supplied callback and returns `None` on success or a Connect error code on failure. The adapter handles framing and deadlines. Use interruptible waits such as `Threads.read` so a disconnect cancels the handler.
+
+Run `make web` to regenerate the PureScript methods. Call `Connect.Client.serverStream` with the generated method, input and a callback for each result. Cancel the subscription fiber to abort the request. The client supports uncompressed binary envelopes smaller than 64 MiB.
+
 ## Verification
 
 | Command | Evidence |
 | --- | --- |
-| `make test` | Unison decoder, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test` | Connect framing, Unison decoder, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
-| `make integration` | Disposable native databases and collectors on loopback, chronological windows, late and repeated writes, store restarts, stale results, two collectors, a crash and graceful drain |
+| `make integration` | Disposable native databases and collectors on loopback, chronological windows, late and repeated writes, store restarts, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
 | `make demo` | End-to-end UDP and browser check on a running development server |
 | `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Test data stays visible until expiry. |
 | `make check-deploy` | Offline rendering of both Compose configurations and Kubernetes resources with Docker Compose and kubectl |
