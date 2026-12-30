@@ -1,3 +1,14 @@
 **
 !.build/main.uc
-!scripts/run.sh
+!Makefile
+!scripts/
+!backend/
+!proto/
+!web/
+web/.build/
+web/.spago/
+web/dist/
+web/node_modules/
+web/output/
+web/output-es/
+web/src/Wire.purs

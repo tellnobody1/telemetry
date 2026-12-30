@@ -87,17 +87,21 @@ asset mime filename =
   if FilePath.exists path then content mime (FilePath.readFile path)
   else HttpResponse.notFound
 
-serveRequest : Ref {IO} Snapshot -> Ref {IO} Boolean -> HttpRequest ->{IO, Exception} HttpResponse
-serveRequest cache ready request =
+serveRequest : Text -> Ref {IO} Snapshot -> Ref {IO} Boolean -> HttpRequest ->{IO, Exception} HttpResponse
+serveRequest token cache ready request =
   path = URI.Path.toText (URI.path (HttpRequest.uri request))
+  headers = HttpRequest.headers request
+  trusted = match Headers.getValues "x-telemetry-proxy-token" headers with
+    [value] -> value == token
+    _ -> false
   match (HttpRequest.method request, path) with
     (Method.GET, "/ready") ->
       if Ref.read ready then content "text/plain" (Text.toUtf8 "ready") else HttpResponse.error
+    _ | (token != "") && not trusted -> HttpResponse.notFound
     (Method.GET, "/") -> asset "text/html; charset=utf-8" "index.html"
     (Method.GET, "/app.js") -> asset "text/javascript; charset=utf-8" "app.js"
     (Method.GET, "/app.css") -> asset "text/css; charset=utf-8" "app.css"
     (Method.POST, "/telemetry.v1.Dashboard/GetSnapshot") ->
-      headers = HttpRequest.headers request
       mime = Headers.getValues "content-type" headers
       bytes = Body.toBytes (HttpRequest.body request)
       valid = if Bytes.size bytes > 1200 then false
@@ -120,6 +124,7 @@ main = do
   bind = env "BIND_ADDR" "127.0.0.1"
   udp = Nat.fromTextOrFail (env "UDP_PORT" "8125")
   http = Nat.fromTextOrFail (env "HTTP_PORT" "8080")
+  token = env "TELEMETRY_PROXY_TOKEN" ""
   node = label (Text.toUtf8 (env "COLLECTOR_ID" "local"))
   stop = FilePath (env "TELEMETRY_STOP_FILE" ".build/stop")
   stores = !connections
@@ -132,7 +137,7 @@ main = do
     born = slot !epoch
     source = identity id born
     buffer = IO.ref (Buffer born Map.empty)
-    server.forkServer config (req -> Left (serveRequest cache ready req))
+    server.forkServer config (req -> Left (serveRequest token cache ready req))
     Ref.write ready true
     worker = concurrent.fork do
       match Exception.catch do listen socket buffer with

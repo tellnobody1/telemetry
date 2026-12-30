@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/fixture.sh"
-UDP_PORT=$a HTTP_PORT=$a scripts/run.sh > "$dir/collector.log" 2>&1 &
+TELEMETRY_PROXY_TOKEN="$service" UDP_PORT=$a HTTP_PORT=$a scripts/run.sh > "$dir/collector.log" 2>&1 &
 first=$!
 ready "$first" "$a" ready
 url="http://127.0.0.1:$a/telemetry.v1.Dashboard/GetSnapshot"
+
+# Readiness stays available. Assets and data require the reverse proxy.
+status() { curl --noproxy '*' --max-time 5 -sS -o /dev/null -w '%{http_code}' "$@"; }
+for path in / /app.js /app.css; do
+  [[ $(status "http://127.0.0.1:$a$path") == 404 ]]
+  [[ $(status -H "X-Telemetry-Proxy-Token: $service" "http://127.0.0.1:$a$path") == 200 ]]
+done
+[[ $(status -H 'Content-Type: application/proto' --data-binary '' "$url") == 404 ]]
+[[ $(status -H 'X-Telemetry-Proxy-Token: wrong' -H 'Content-Type: application/proto' --data-binary '' "$url") == 404 ]]
 
 # Reproduce the reference distribution by inserting closed intervals. The
 # outlier at 24h expires even with the extra hour of physical retention.
@@ -34,7 +43,7 @@ LOGS
 
 check_view() {
   for _ in {1..28}; do
-    if request -H 'Content-Type: application/proto' -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
+    if request -H "X-Telemetry-Proxy-Token: $service" -H 'Content-Type: application/proto' -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
       protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
       awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" '
         $1 == "cutoff_unix:" {cutoff=$2}

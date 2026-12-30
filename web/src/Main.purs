@@ -26,7 +26,8 @@ dashboard = React.component "Dashboard" \_ -> React.do
     -- Start each interval before the request to avoid drift. Keep one request in flight.
     fiber <- launchAff $ supervise $ forever do
       tick <- forkAff (delay (Milliseconds 10000.0))
-      response <- attempt (Connect.call (Connect.defaultOptions { timeout = 8000 }) getSnapshot {})
+      -- Resolve the RPC under the same directory as the dashboard assets.
+      response <- attempt (Connect.call (Connect.defaultOptions { baseUrl = ".", timeout = 8000 }) getSnapshot {})
       liftEffect $ update $ received case response of
         Right (Right snapshot) -> Just snapshot
         _ -> Nothing

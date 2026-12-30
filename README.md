@@ -30,11 +30,11 @@ printf '%s\n' 'service: "checkout" timing { operation: "pay" duration_us: 200000
 - An explicit error name such as `payment.timeout` is the group ID. Otherwise the publisher should derive a stable ID from the exception type and first application function. Normalize to the permitted alphabet and fit the limit. Exclude messages, request IDs and line numbers. The collector groups by service and ID.
 - Include the exception type, message and up to three application frames. Redact sensitive text **before** sending. Shorten the sample if necessary while keeping the identifier stable. The server rejects invalid UTF-8, multiple payloads, malformed lengths, oversized packets and excessive frames. Unknown varint, fixed-width and length-delimited fields are skipped.
 
-Use a trusted private network. Anyone who can reach UDP can submit reports under any service name. Anyone with HTTP access can read example text. Restrict both ports and the database endpoints. The application does not authenticate or encrypt traffic. UDP may lose, reorder or duplicate reports. Counts and percentiles describe accepted reports, including any duplicates delivered to the receiver.
+Use a trusted private network. Anyone who can reach UDP can submit reports under any service name. By default, anyone with HTTP access can read example text. Restrict both ports and the database endpoints. Use a reverse proxy for TLS and user authentication. UDP may lose, reorder or duplicate reports. Counts and percentiles describe accepted reports, including any duplicates delivered to the receiver.
 
 ### Java client
 
-Run `make java` with JDK 17+ and protoc 37.1. Add both `.build/java/telemetry-client.jar` and `.build/java/protobuf-java-4.37.1.jar` to your classpath. To integrate from a Git submodule, compile [the Java source](clients/java/src/main/java) alongside Java bindings generated from `proto/telemetry.proto` with the matching Protobuf runtime.
+Run `make java` with JDK 25 and protoc 37.1. Add both `.build/java/telemetry-client.jar` and `.build/java/protobuf-java-4.37.1.jar` to your classpath. To integrate from a Git submodule, compile [the Java source](clients/java/src/main/java) alongside Java bindings generated from `proto/telemetry.proto` with the matching Protobuf runtime.
 
 Share one thread-safe client per service. Close it at shutdown. The optional fourth argument limits stack frames to your package.
 
@@ -54,7 +54,9 @@ try (var telemetry = new Telemetry("checkout", "127.0.0.1", 8125, "com.example."
 }
 ```
 
-The client sends an explicit empty exception message, the exception type and up to three class, method and line references. Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum. A daemon thread handles DNS and UDP. If its 1,024-packet queue fills, new reports are dropped. Closing allows up to 250 ms to drain.
+The client sends an explicit empty exception message, the exception type and up to three class, method and line references. Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum.
+
+Each report runs a synchronous UDP send on a JDK 25 virtual thread, sharing one socket per client. At 128 concurrent sends, new reports are dropped. Stop your producers and call `close()` before the JVM exits. It rejects new reports, waits for all accepted sends even if the closing thread is interrupted, and closes the socket. This allows local sends to finish. UDP offers no delivery acknowledgement.
 
 ## How the numbers work
 
@@ -77,6 +79,7 @@ Each process aggregates by receive time in half-open ten-second intervals. For a
 | `BIND_ADDR` | `127.0.0.1` |
 | `UDP_PORT` | `8125` |
 | `HTTP_PORT` | `8080` |
+| `TELEMETRY_PROXY_TOKEN` | Empty. If set, the proxy must supply this value in `X-Telemetry-Proxy-Token` for all requests except `GET /ready`. |
 | `COLLECTOR_ID` | `local`, with a random suffix per run |
 | `VM_WRITE_URL` | `http://127.0.0.1:8428/api/v1/import/prometheus` |
 | `VM_QUERY_URL` | `http://127.0.0.1:8428/api/v1/query` |

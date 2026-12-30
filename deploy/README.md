@@ -6,6 +6,27 @@ Use trusted private networks. These examples provide no TLS or application authe
 
 ## Single server
 
+To embed the collector and dashboard together behind an existing reverse proxy,
+build the combined image directly from a checkout with Docker BuildKit.
+
+```sh
+docker build --target from-source -t telemetry:combined .
+```
+
+This target builds both components inside Docker. Configure the four store URLs
+as in [compose.yaml](compose.yaml). Send private UDP traffic to port 8125 and
+proxy HTTP to port 8080. The web assets and snapshot request resolve relative to
+the page. For a mount such as `/telemetry/`, redirect the bare prefix to the
+trailing-slash URL and strip the prefix before forwarding. Authenticate the whole
+mount, including the POST to `telemetry.v1.Dashboard/GetSnapshot`.
+
+If callers could reach the collector directly, set `TELEMETRY_PROXY_TOKEN` to a
+random secret and have the trusted proxy overwrite `X-Telemetry-Proxy-Token` with
+that value after authentication. Missing or incorrect tokens get a 404.
+`GET /ready` stays available to health checks. Keep the collector private.
+
+### Standalone Compose
+
 Use Docker Compose 2.23.1 or later. Build the Unison program and browser bundle before the container images.
 
 ```sh
