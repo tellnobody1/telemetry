@@ -66,6 +66,8 @@ The dashboard opens one `WatchSnapshots` server stream (`application/connect+pro
 
 **Latency.** Positive durations use 16 logarithmic bins per factor of two. Zero has its own bin. VictoriaMetrics sums counts by service, operation and bin across all collectors and matching intervals. Unison selects rank `ceil(0.99 × count)` from those totals and returns the rounded geometric bin center. This keeps the estimate within ±5% of the received values, even with unequal collector volumes. Empty windows omit the timing. Raw durations never enter storage.
 
+Double-click the dashboard background to switch between light and dark themes. Reloading the page restores the light theme.
+
 The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds below 1 s and seconds from 1 s onward. It highlights values below 300 ms in green, from 300 ms up to 3 s in yellow and 3 s or more in red. After the first snapshot, only new or changed durations fade in place. The dashboard skips this transition when reduced motion is enabled.
 
 **Errors.** VictoriaMetrics stores count, first time and last time per active group per interval. VictoriaLogs stores bounded examples. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest sample in each window. Missing samples leave counts visible.

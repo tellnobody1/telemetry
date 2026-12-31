@@ -51,10 +51,11 @@ subscribe notify = connect 1000.0
 dashboard :: React.Component Unit
 dashboard = React.component "Dashboard" \_ -> React.do
   Tuple state update <- React.useState initial
+  Tuple dark setDark <- React.useState false
   React.useEffectOnce do
     fiber <- launchAff $ subscribe (update <<< received)
     pure $ launchAff_ $ killFiber (error "Dashboard unmounted") fiber
-  pure (view state)
+  pure (view dark (setDark not) state)
 
 main :: Effect Unit
 main = do

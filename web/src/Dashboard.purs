@@ -9,10 +9,14 @@ import Data.Number (floor)
 import Data.Number.Format (toString)
 import Data.String (joinWith)
 import Data.Tuple (Tuple(..))
+import Effect (Effect)
 import Proto.Timestamp (isoFormat)
 import React.Basic (JSX, empty, fragment)
 import React.Basic.DOM (text)
 import React.Basic.DOM as D
+import React.Basic.DOM.Events (target)
+import React.Basic.Events (handler)
+import Web.DOM.Element as Element
 import Wire (ErrorGroup, Latency, Snapshot, Window)
 
 -- CSS Modules exports a static mapping at bundle time.
@@ -20,7 +24,7 @@ foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
   , warning :: String, sample :: String, count :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
-  , updates :: String
+  , updates :: String, dark :: String
   }
 
 type State = { snapshot :: Maybe Snapshot, failed :: Boolean, updates :: Boolean }
@@ -59,9 +63,15 @@ notice message = D.p { className: styles.notice, role: "alert", children: [ text
 meta :: String -> JSX
 meta message = D.span { className: styles.meta, children: [ text message ] }
 
-view :: State -> JSX
-view { snapshot, failed, updates } = D.main
-  { className: styles.dashboard <> if updates then " " <> styles.updates else ""
+view :: Boolean -> Effect Unit -> State -> JSX
+view dark toggleTheme { snapshot, failed, updates } = D.main
+  { className: styles.dashboard
+      <> (if dark then " " <> styles.dark else "")
+      <> (if updates then " " <> styles.updates else "")
+  , onDoubleClick: handler target \eventTarget ->
+      case Element.fromEventTarget eventTarget of
+        Just element | Array.elem (Element.localName element) [ "main", "header", "section" ] -> toggleTheme
+        _ -> pure unit
   , children:
       [ D.header_
           [ D.h1_ [ text "Telemetry" ]

@@ -31,7 +31,7 @@ verify fixture = do
     Nothing -> throw "Cannot decode the protoc snapshot"
     Just snapshot -> do
       let
-        render = renderToStaticMarkup <<< view
+        render = renderToStaticMarkup <<< view false (pure unit)
         current = received (Just snapshot) initial
         html = render current
         refreshed = received (Just (snapshot { cutoffUnix = snapshot.cutoffUnix + 10.0 })) current
@@ -53,6 +53,8 @@ verify fixture = do
             ("Expected " <> color <> " " <> label <> " for " <> show us <> " µs")
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
       check (not current.updates && not failed.updates && refreshed.updates) "Animate only after a second valid snapshot"
+      check (not (contains (Pattern " dark_") html)
+        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) refreshed))) "Expected optional dark theme"
       check (contains (Pattern ">1 timing</span></td>") html) "Expected plain timing count"
       check (contains (Pattern ">1 error</summary>") html) "Expected plain error count"
       checkDuration 999.0 "fast" "999 µs"
