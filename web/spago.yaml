@@ -8,6 +8,7 @@ package:
     - connectrpc
     - control
     - effect
+    - exceptions
     - foldable-traversable
     - js-date
     - maybe
@@ -22,11 +23,11 @@ package:
     - tuples
     - web-dom
     - web-html
+    - web-storage
   test:
     strict: true
     main: Test.Main
     dependencies:
-      - exceptions
       - nullable
 workspace:
   packageSet:

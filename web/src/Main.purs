@@ -11,13 +11,15 @@ import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff, Milliseconds(..), apathize, delay, error, killFiber, launchAff, launchAff_, parallel, sequential)
 import Effect.Class (liftEffect)
+import Effect.Exception (catchException)
 import Effect.Ref as Ref
 import React.Basic.DOM.Client (createRoot, renderRoot)
 import React.Basic.Hooks as React
 import Web.DOM.NonElementParentNode (getElementById)
 import Web.HTML (window)
 import Web.HTML.HTMLDocument (toNonElementParentNode)
-import Web.HTML.Window (document)
+import Web.HTML.Window (document, localStorage)
+import Web.Storage.Storage as Storage
 import Wire (Snapshot, watchSnapshots)
 
 subscribe :: (Maybe Snapshot -> Effect Unit) -> Aff Unit
@@ -48,14 +50,26 @@ subscribe notify = connect 1000.0
     delay (Milliseconds wait)
     connect (min 10000.0 (wait * 2.0))
 
-dashboard :: React.Component Unit
-dashboard = React.component "Dashboard" \_ -> React.do
+themeKey :: String
+themeKey = "telemetry.theme"
+
+-- Storage may be blocked or full. The toggle still works for this page.
+withStorage :: forall a. a -> (Storage.Storage -> Effect a) -> Effect a
+withStorage fallback action =
+  catchException (const (pure fallback)) (window >>= localStorage >>= action)
+
+dashboard :: React.Component Boolean
+dashboard = React.component "Dashboard" \initialDark -> React.do
   Tuple state update <- React.useState initial
-  Tuple dark setDark <- React.useState false
+  Tuple dark setDark <- React.useState' initialDark
+  let
+    toggleTheme = do
+      setDark (not dark)
+      withStorage unit (Storage.setItem themeKey (if dark then "light" else "dark"))
   React.useEffectOnce do
     fiber <- launchAff $ subscribe (update <<< received)
     pure $ launchAff_ $ killFiber (error "Dashboard unmounted") fiber
-  pure (view dark (setDark not) state)
+  pure (view dark toggleTheme state)
 
 main :: Effect Unit
 main = do
@@ -64,4 +78,5 @@ main = do
   for_ container \element -> do
     root <- createRoot element
     app <- dashboard
-    renderRoot root (app unit)
+    theme <- withStorage Nothing (Storage.getItem themeKey)
+    renderRoot root (app (theme == Just "dark"))

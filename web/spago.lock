@@ -10,6 +10,7 @@
             "connectrpc",
             "control",
             "effect",
+            "exceptions",
             "foldable-traversable",
             "js-date",
             "maybe",
@@ -23,12 +24,12 @@
             "strings",
             "tuples",
             "web-dom",
-            "web-html"
+            "web-html",
+            "web-storage"
           ]
         },
         "test": {
           "dependencies": [
-            "exceptions",
             "nullable"
           ]
         }
