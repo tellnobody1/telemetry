@@ -2,7 +2,7 @@ module Test.Main (verify) where
 
 import Prelude
 import Connect (ServerStreamMethod(..))
-import Dashboard (initial, received, view)
+import Dashboard (LatencyFilter(..), initial, received, view)
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
 import Data.Nullable (toMaybe)
@@ -31,7 +31,9 @@ verify fixture = do
     Nothing -> throw "Cannot decode the protoc snapshot"
     Just snapshot -> do
       let
-        render = renderToStaticMarkup <<< view false (pure unit)
+        filters selected = { selected, select: const (pure unit) }
+        filtered selected = renderToStaticMarkup <<< view false (pure unit) (filters selected)
+        render = filtered All
         current = received (Just snapshot) initial
         html = render current
         refreshed = received (Just (snapshot { cutoffUnix = snapshot.cutoffUnix + 10.0 })) current
@@ -54,7 +56,32 @@ verify fixture = do
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
       check (not current.updates && not failed.updates && refreshed.updates) "Animate only after a second valid snapshot"
       check (not (contains (Pattern " dark_") html)
-        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) refreshed))) "Expected optional dark theme"
+        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) (filters All) refreshed))) "Expected optional dark theme"
+      let
+        addTimings w
+          | w.seconds == 86400.0 = w { timings = w.timings <>
+              [ { service: "billing", operation: "validate", count: "1", p99Us: 300000.0 }
+              , { service: "billing", operation: "refund", count: "1", p99Us: 3000000.0 }
+              , { service: "billing", operation: "empty", count: "0", p99Us: 3000000.0 }
+              ] }
+          | otherwise = w
+        updated = received (Just (snapshot { windows = map addTimings snapshot.windows })) current
+        yellowOrRed = filtered YellowOrRed updated
+        red = filtered Red updated
+        noMatch = filtered Red current
+      for_ [ "Any window", "≥ 300 ms", "≥ 3 s", "validate", "1 s", "100 ms", "10 ms" ] \part ->
+        check (contains (Pattern part) yellowOrRed) ("Missing filtered content " <> part)
+      for_ [ yellowOrRed, red ] \result -> do
+        check (contains (Pattern "refund") result) "Missing red operation found only in the oldest window"
+        check (not (contains (Pattern "9007199254740993 timings") result)) "Included green operation with same name"
+        check (not (contains (Pattern ">empty<") result)) "Filtered by an unavailable p99"
+      check (not (contains (Pattern "validate") red || contains (Pattern "100 ms") red))
+        "Red filter included yellow operation"
+      check (contains (Pattern "No operations match this filter.") noMatch
+        && contains (Pattern "17 errors") noMatch && contains (Pattern "Incomplete coverage") noMatch)
+        "Expected filtered empty state with errors and coverage intact"
+      check (contains (Pattern "No timings reported.") (filtered Red (received (Just idle) current)))
+        "Filtered idle state should indicate no data"
       check (contains (Pattern ">1 timing</span></td>") html) "Expected plain timing count"
       check (contains (Pattern ">1 error</summary>") html) "Expected plain error count"
       checkDuration 999.0 "fast" "999 µs"

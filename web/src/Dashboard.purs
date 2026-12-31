@@ -1,8 +1,9 @@
-module Dashboard (initial, received, view) where
+module Dashboard (LatencyFilter(..), initial, received, view) where
 
 import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
+import Data.Foldable (any)
 import Data.JSDate as Date
 import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Number (floor)
@@ -15,7 +16,7 @@ import React.Basic (JSX, empty, fragment)
 import React.Basic.DOM (text)
 import React.Basic.DOM as D
 import React.Basic.DOM.Events (target)
-import React.Basic.Events (handler)
+import React.Basic.Events (handler, handler_)
 import Web.DOM.Element as Element
 import Wire (ErrorGroup, Latency, Snapshot, Window)
 
@@ -24,6 +25,7 @@ foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
   , warning :: String, sample :: String, count :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
+  , heading :: String, filters :: String, yellowDot :: String, redDot :: String
   , updates :: String, dark :: String
   }
 
@@ -63,8 +65,47 @@ notice message = D.p { className: styles.notice, role: "alert", children: [ text
 meta :: String -> JSX
 meta message = D.span { className: styles.meta, children: [ text message ] }
 
-view :: Boolean -> Effect Unit -> State -> JSX
-view dark toggleTheme { snapshot, failed, updates } = D.main
+data LatencyFilter = All | YellowOrRed | Red
+
+derive instance Eq LatencyFilter
+
+type FilterControl = { selected :: LatencyFilter, select :: LatencyFilter -> Effect Unit }
+
+thresholdUs :: LatencyFilter -> Number
+thresholdUs All = 0.0
+thresholdUs YellowOrRed = 300000.0
+thresholdUs Red = 3000000.0
+
+matchesLatency :: LatencyFilter -> Latency -> Boolean
+matchesLatency All _ = true
+matchesLatency selected t = t.count /= "0" && t.p99Us >= thresholdUs selected
+
+latencyFilters :: FilterControl -> JSX
+latencyFilters { selected, select } =
+  let
+    dot color = D.span { className: color }
+    option choice dots = D.label_
+      [ D.input
+          { type: "radio", name: "latency", checked: selected == choice
+          , onChange: handler_ (select choice)
+          }
+      , fragment dots
+      , text (if choice == All then "All" else "≥ " <> durationLabel (thresholdUs choice))
+      ]
+  in D.fieldset
+    { className: styles.filters
+    , children:
+        [ D.legend_ [ text "Any window" ]
+        , D.div_
+            [ option All []
+            , option YellowOrRed [ dot styles.yellowDot, dot styles.redDot ]
+            , option Red [ dot styles.redDot ]
+            ]
+        ]
+    }
+
+view :: Boolean -> Effect Unit -> FilterControl -> State -> JSX
+view dark toggleTheme filters { snapshot, failed, updates } = D.main
   { className: styles.dashboard
       <> (if dark then " " <> styles.dark else "")
       <> (if updates then " " <> styles.updates else "")
@@ -85,12 +126,12 @@ view dark toggleTheme { snapshot, failed, updates } = D.main
       , case snapshot of
           Nothing | failed -> notice "Telemetry unavailable. Retrying automatically."
           Nothing -> D.p { role: "status", children: [ text "Loading telemetry…" ] }
-          Just current -> snapshotView failed current
+          Just current -> snapshotView failed filters current
       ]
   }
 
-snapshotView :: Boolean -> Snapshot -> JSX
-snapshotView failed snapshot =
+snapshotView :: Boolean -> FilterControl -> Snapshot -> JSX
+snapshotView failed filters snapshot =
   let
     windows = Array.sortWith _.seconds snapshot.windows
     missing = map windowLabel (Array.filter _.incomplete windows)
@@ -103,21 +144,29 @@ snapshotView failed snapshot =
       else notice ("Incomplete coverage for " <> joinWith ", " missing <> ". Some collector data is missing.")
     , if snapshot.samplesUnavailable then notice "Some error examples are unavailable."
       else empty
-    , matrix windows { title: "p99 latency", label: "Operation", noData: "No timings reported." }
-        _.timings (\x -> Tuple x.service x.operation) timing
-    , matrix windows { title: "Errors", label: "Error group", noData: "No errors reported." }
-        _.errors (\x -> Tuple x.service x.groupId) failure
+    , D.section_
+        [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters filters ] }
+        , matrix windows { label: "Operation", noData: "No timings reported.", matches: matchesLatency filters.selected }
+            _.timings (\x -> Tuple x.service x.operation) timing
+        ]
+    , D.section_
+        [ D.h2_ [ text "Errors" ]
+        , matrix windows { label: "Error group", noData: "No errors reported.", matches: const true }
+            _.errors (\x -> Tuple x.service x.groupId) failure
+        ]
     ]
 
 -- Group by the complete identity, including keys that occur only in an older window.
 matrix :: forall a.
   Array Window ->
-  { title :: String, label :: String, noData :: String } ->
+  { label :: String, noData :: String, matches :: a -> Boolean } ->
   (Window -> Array a) -> (a -> Tuple String String) -> (a -> JSX) -> JSX
-matrix windows { title, label, noData } entries identityOf render =
+matrix windows { label, noData, matches } entries identityOf render =
   let
     cells = Array.concatMap (\w -> map (\x -> { id: identityOf x, seconds: w.seconds, value: x }) (entries w)) windows
     groups = Array.groupBy (\a b -> a.id == b.id) (Array.sortWith _.id cells)
+    visible = Array.filter (any (matches <<< _.value)) groups
+    message = if Array.null groups then noData else "No operations match this filter."
     heading w = D.th
       { scope: "col", key: windowLabel w
       , children: [ text (windowLabel w)
@@ -136,33 +185,32 @@ matrix windows { title, label, noData } entries identityOf render =
         { key: show (Tuple service name)
         , children: Array.cons (D.th { scope: "row", children: [ text name, meta service ] }) (map cell windows)
         }
-  in D.section_
-    [ D.h2_ [ text title ]
-    , D.div
-        { className: styles.table
-        , children:
-            [ D.table_
-                [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text label, meta "Service" ] }) (map heading windows)) ]
-                , D.tbody_ if Array.null groups then
-                    [ D.tr_ [ D.td { colSpan: 4, children: [ text noData ] } ] ]
-                  else map row groups
-                ]
+  in D.div
+    { className: styles.table
+    , children:
+        [ D.table_
+            [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text label, meta "Service" ] }) (map heading windows)) ]
+            , D.tbody_ if Array.null visible then
+                [ D.tr_ [ D.td { colSpan: 4, children: [ text message ] } ] ]
+              else map row visible
             ]
-        }
-    ]
+        ]
+    }
+
+durationLabel :: Number -> String
+durationLabel us
+  | us < 1000.0 = toString us <> " µs"
+  | us < 1000000.0 = toString (floor (us / 1000.0)) <> " ms"
+  | otherwise = toString (floor (us / 1000000.0)) <> " s"
 
 -- Restart the transition only when the displayed duration changes.
 duration :: Number -> JSX
 duration us =
   let
-    ms = us / 1000.0
-    label
-      | us < 1000.0 = toString us <> " µs"
-      | ms < 1000.0 = toString (floor ms) <> " ms"
-      | otherwise = toString (floor (ms / 1000.0)) <> " s"
+    label = durationLabel us
     color
-      | ms < 300.0 = styles.fast
-      | ms < 3000.0 = styles.moderate
+      | us < thresholdUs YellowOrRed = styles.fast
+      | us < thresholdUs Red = styles.moderate
       | otherwise = styles.slow
   in D.strong { key: label, className: color, children: [ text label ] }
 

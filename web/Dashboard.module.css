@@ -44,6 +44,91 @@ body {
   font-size: 1.15rem;
 }
 
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 2rem 0 0.65rem;
+}
+
+.heading h2, .filters {
+  margin: 0;
+}
+
+.filters {
+  padding: 0;
+  border: 0;
+  font-size: 0.86rem;
+  color: light-dark(#506278, #a4b6cb);
+}
+
+.filters legend {
+  float: left;
+  padding: 8px 12px 8px 0;
+}
+
+.filters div {
+  display: flex;
+  padding: 3px;
+  background: light-dark(#e8edf3, #222e3e);
+  border-radius: 8px;
+}
+
+.filters label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  cursor: pointer;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 5px;
+}
+
+.filters input {
+  position: absolute;
+  opacity: 0;
+}
+
+.filters label:hover {
+  color: light-dark(#172436, #e3ebf5);
+}
+
+.filters label:has(:checked) {
+  background: light-dark(white, #40526a);
+  color: light-dark(#172436, white);
+  box-shadow: 0 1px 3px #0002;
+}
+
+.filters label:has(:focus-visible) {
+  outline: 2px solid light-dark(#06579e, #8cc7ff);
+}
+
+.yellowDot, .redDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: light-dark(#dca600, #ffe37e);
+}
+
+.redDot {
+  background: light-dark(#ce3945, #ff8996);
+}
+
+.yellowDot + .redDot {
+  margin-left: -4px;
+}
+
+@media (max-width: 380px) {
+  .filters legend {
+    float: none;
+    padding: 0 0 4px;
+  }
+}
+
 .dashboard p {
   margin: 0.35rem 0;
 }

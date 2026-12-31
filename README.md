@@ -70,6 +70,8 @@ Double-click the dashboard background to switch between light and dark themes. T
 
 The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds below 1 s and seconds from 1 s onward. It highlights values below 300 ms in green, from 300 ms up to 3 s in yellow and 3 s or more in red. After the first snapshot, only new or changed durations fade in place. The dashboard skips this transition when reduced motion is enabled.
 
+The latency table opens with **All** selected. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
+
 **Errors.** VictoriaMetrics stores count, first time and last time per active group per interval. VictoriaLogs stores bounded examples. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest sample in each window. Missing samples leave counts visible.
 
 **Cost.** Each interval holds at most 8,192 distinct timing bins and error groups combined. At capacity, new keys are dropped and a coverage warning is recorded. A saturated pending sample map flushes at 8,192 groups. Stable names keep the number of stored points tied to occupied ranges and intervals. Continually inventing names increases cost. Both stores retain 25 hours for an hour of operational margin. Physical reclamation happens later during cleanup. Queries select only the relevant metric series and time range or sample stream. A cold daily query can still read 8,640 points per series.

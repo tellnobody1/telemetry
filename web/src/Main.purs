@@ -3,7 +3,7 @@ module Main (main) where
 import Prelude
 import Connect.Client as Connect
 import Control.Alt ((<|>))
-import Dashboard (initial, received, view)
+import Dashboard (LatencyFilter(..), initial, received, view)
 import Data.Foldable (for_)
 import Data.JSDate as Date
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
@@ -62,6 +62,7 @@ dashboard :: React.Component Boolean
 dashboard = React.component "Dashboard" \initialDark -> React.do
   Tuple state update <- React.useState initial
   Tuple dark setDark <- React.useState' initialDark
+  Tuple selected select <- React.useState' All
   let
     toggleTheme = do
       setDark (not dark)
@@ -69,7 +70,7 @@ dashboard = React.component "Dashboard" \initialDark -> React.do
   React.useEffectOnce do
     fiber <- launchAff $ subscribe (update <<< received)
     pure $ launchAff_ $ killFiber (error "Dashboard unmounted") fiber
-  pure (view dark toggleTheme state)
+  pure (view dark toggleTheme { selected, select } state)
 
 main :: Effect Unit
 main = do
