@@ -54,7 +54,9 @@ try (var telemetry = new Telemetry("checkout", "127.0.0.1", 8125, "com.example."
 }
 ```
 
-The client sends an explicit empty exception message, the exception type and up to three class, method and line references. Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum.
+The client sends the exception type and up to three class, method and line references. `failure(group, error)` sends an empty message. Use `failure(group, error, message)` to include application text that you have already redacted. The client truncates the message at a UTF-8 character boundary within 240 bytes and shortens frames as needed to fit the datagram. The message never affects grouping.
+
+Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum.
 
 Each report runs a synchronous UDP send on a JDK 25 virtual thread, sharing one socket per client. At 128 concurrent sends, new reports are dropped. Stop your producers and call `close()` before the JVM exits. It rejects new reports, waits for all accepted sends even if the closing thread is interrupted, and closes the socket. This allows local sends to finish. UDP offers no delivery acknowledgement.
 

@@ -51,26 +51,34 @@ public final class Telemetry implements AutoCloseable {
 
     /** Only the supplied group, exception type and up to three class/method/line frames are sent. */
     public void failure(String group, Throwable error) {
+        failure(group, error, "");
+    }
+
+    /** Include a caller-supplied, already redacted message in the exception sample. */
+    public void failure(String group, Throwable error, String message) {
         if (!LABEL.matcher(group).matches()) return;
+        var type = sample(error.getClass().getName(), 240);
+        var detail = sample(message, 240);
+        // Reserve space for two 96-byte labels and Protobuf framing in a 1,200-byte datagram.
+        int frameLimit = Math.min(240, (960 - type.size() - detail.size()) / 3);
         var failure = Failure.newBuilder()
                 .setGroupId(group)
-                .setExceptionTypeBytes(sample(error.getClass().getName()))
-                .setExceptionMessage("");
+                .setExceptionTypeBytes(type)
+                .setExceptionMessageBytes(detail);
         for (var frame : error.getStackTrace()) {
             if (!frame.getClassName().startsWith(packagePrefix)) continue;
             String name = frame.getClassName() + "." + frame.getMethodName();
             if (frame.getLineNumber() > 0) name += ":" + frame.getLineNumber();
-            failure.addFramesBytes(sample(name));
+            failure.addFramesBytes(sample(name, frameLimit));
             if (failure.getFramesCount() == 3) break;
         }
         send(Report.newBuilder().setFailure(failure));
     }
 
-    // Four 240-byte samples, two 96-byte labels and Protobuf framing fit in 1,200 bytes.
-    private static ByteString sample(String text) {
-        var bytes = ByteString.copyFromUtf8(text);
-        if (bytes.size() <= 240) return bytes;
-        int end = 240;
+    private static ByteString sample(String text, int limit) {
+        var bytes = ByteString.copyFromUtf8(text.substring(0, Math.min(text.length(), limit + 1)));
+        if (bytes.size() <= limit) return bytes;
+        int end = limit;
         while ((bytes.byteAt(end) & 0xc0) == 0x80) end--;
         return bytes.substring(0, end);
     }

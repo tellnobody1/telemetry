@@ -54,6 +54,16 @@ public final class TelemetryTest {
                 assert failure.getFrames(0).equals("app.Store.read:42");
                 assert failure.getFrames(1).equals("app.A." + "🧪".repeat(58));
 
+                client.failure("download", error, "Cloud download returned HTTP 500");
+                assert receive(socket).getFailure().getExceptionMessage().equals("Cloud download returned HTTP 500");
+
+                error.setStackTrace(new StackTraceElement[] {longFrame, longFrame, longFrame});
+                client.failure("g".repeat(96), error, "Error: " + "🧪".repeat(200));
+                var bounded = receive(socket).getFailure();
+                assert bounded.getExceptionMessage().equals("Error: " + "🧪".repeat(58));
+                assert bounded.getFramesCount() == 3;
+                for (var frame : bounded.getFramesList()) assert frame.matches("app\\.A\\.🧪+");
+
                 // A startup failure can be followed immediately by process shutdown.
                 client.failure("startup", new Exception("sensitive"));
             }
