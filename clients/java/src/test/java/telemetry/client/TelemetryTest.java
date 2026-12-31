@@ -54,8 +54,9 @@ public final class TelemetryTest {
                 assert failure.getFrames(0).equals("app.Store.read:42");
                 assert failure.getFrames(1).equals("app.A." + "🧪".repeat(58));
 
-                client.failure("download", error, "Cloud download returned HTTP 500");
-                assert receive(socket).getFailure().getExceptionMessage().equals("Cloud download returned HTTP 500");
+                var message = "Caller-supplied message";
+                client.failure("read", error, message);
+                assert receive(socket).getFailure().getExceptionMessage().equals(message);
 
                 error.setStackTrace(new StackTraceElement[] {longFrame, longFrame, longFrame});
                 client.failure("g".repeat(96), error, "Error: " + "🧪".repeat(200));

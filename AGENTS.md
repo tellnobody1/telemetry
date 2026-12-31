@@ -1,5 +1,6 @@
 # Working on telemetry
 
+- Keep Telemetry independent of its consumers. Use generic examples, fixtures and test data. Keep application-specific logic and integration tests in the consuming repository.
 - At the end of every prompt, commit and push the changes made for that prompt to the current branch. Verify the push before replying. Leave unrelated changes untouched.
 - If SSH authentication to GitHub fails, retry over HTTPS using the signed-in GitHub CLI account via `gh auth git-credential`. Use command-scoped Git settings so the saved remote URL and credential configuration stay unchanged.
 - Run `make help` at the root. Use native development with `make dev`. Docker is optional deployment tooling. Do not publish, change the active Kubernetes cluster or modify shared stores during tests.
