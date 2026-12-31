@@ -4,3 +4,4 @@
 *.output.md
 .env
 .unisonHistory
+__pycache__/

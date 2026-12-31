@@ -54,6 +54,13 @@ public final class Telemetry implements AutoCloseable {
         failure(group, error, "");
     }
 
+    /** Report a failure from another runtime without inventing a JVM stack trace. */
+    public void failure(String group, String exceptionType) {
+        if (!LABEL.matcher(group).matches() || !LABEL.matcher(exceptionType).matches()) return;
+        send(Report.newBuilder().setFailure(Failure.newBuilder()
+                .setGroupId(group).setExceptionType(exceptionType).setExceptionMessage("")));
+    }
+
     /** Include a caller-supplied, already redacted message in the exception sample. */
     public void failure(String group, Throwable error, String message) {
         if (!LABEL.matcher(group).matches()) return;

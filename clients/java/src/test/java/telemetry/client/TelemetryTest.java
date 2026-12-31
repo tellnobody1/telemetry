@@ -38,6 +38,14 @@ public final class TelemetryTest {
                 client.timing("read", Long.MAX_VALUE);
                 assert Integer.toUnsignedLong(receive(socket).getTiming().getDurationUs()) == 0xffff_ffffL;
 
+                client.failure("invalid group", "Error");
+                client.failure("read", "sensitive detail");
+                client.failure("read", "TypeError");
+                var remote = receive(socket).getFailure();
+                assert remote.getGroupId().equals("read") && remote.getExceptionType().equals("TypeError");
+                assert remote.hasExceptionMessage() && remote.getExceptionMessage().isEmpty();
+                assert remote.getFramesCount() == 0;
+
                 var error = new IllegalStateException("sensitive", new Exception("sensitive cause"));
                 var longFrame = new StackTraceElement("app.A", "🧪".repeat(200), "sensitive", 1);
                 error.setStackTrace(new StackTraceElement[] {

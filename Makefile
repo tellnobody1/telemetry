@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark check-deploy
-.PHONY: java test-java
+.PHONY: java test-java test-go test-python test-browser
 SOURCES := $(wildcard backend/*.u)
 RUNTIME := .build/ucm/unison/unisonrt
 
@@ -16,6 +16,9 @@ help:
 	  'make test         Unison unit checks and PureScript fixture tests' \
 	  'make java         Build the Java UDP client JAR' \
 	  'make test-java    Test the Java client over loopback UDP' \
+	  'make test-go      Test the Go client over loopback UDP' \
+	  'make test-python  Test the Python client over loopback UDP' \
+	  'make test-browser Test the TypeScript browser client with Bun' \
 	  'make integration  Exercise storage, rolling windows, collector loss and streaming' \
 	  'make benchmark    Measure the running local dev service' \
 	  'make check-deploy Render optional deployment configs'
@@ -69,6 +72,15 @@ java:
 
 test-java:
 	$(MAKE) -C clients/java test
+
+test-go:
+	go -C clients/go test ./...
+
+test-python:
+	python3 -B -m unittest discover -s clients/python
+
+test-browser:
+	bun test ./clients/browser
 
 integration: build
 	./tests/windows.sh

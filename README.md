@@ -56,9 +56,73 @@ try (var telemetry = new Telemetry("checkout", "127.0.0.1", 8125, "com.example."
 
 The client sends the exception type and up to three class, method and line references. `failure(group, error)` sends an empty message. Use `failure(group, error, message)` to include application text that you have already redacted. The client truncates the message at a UTF-8 character boundary within 240 bytes and shortens frames as needed to fit the datagram. The message never affects grouping.
 
+Use `failure(group, exceptionType)` to forward a fixed type label from another runtime. This overload includes an explicit empty message and no frames.
+
 Use fixed operation and error names. Invalid labels and negative timings are dropped. Durations are converted to whole microseconds and capped at the unsigned 32-bit maximum.
 
 Each report runs a synchronous UDP send on a JDK 25 virtual thread, sharing one socket per client. At 128 concurrent sends, new reports are dropped. Stop your producers and call `close()` before the JVM exits. It rejects new reports, waits for all accepted sends even if the closing thread is interrupted, and closes the socket. This allows local sends to finish. UDP offers no delivery acknowledgement.
+
+### Go client
+
+Use the [Go module](clients/go) with Go 1.22 or later. For a local checkout, add a `replace` directive pointing `github.com/tellnobody1/telemetry/clients/go` at its directory and run `go mod tidy`. The package name is `telemetry`.
+
+```go
+client, err := telemetry.New("checkout", "127.0.0.1", 8125)
+if err != nil {
+    log.Print("Telemetry disabled")
+}
+defer client.Close()
+start := time.Now()
+err = pay()
+client.Timing("pay", time.Since(start))
+if err != nil {
+    client.Failure("pay.failed", err)
+}
+```
+
+A nil client does nothing. Failure samples contain the Go type and up to three caller frames. Error values are never formatted. The sender refreshes its UDP destination every minute and drains the queue on close.
+
+### Python client
+
+Add [clients/python](clients/python) to `PYTHONPATH` or copy `telemetry_client.py` alongside your application.
+
+```python
+from telemetry_client import Telemetry
+
+with Telemetry("checkout", "127.0.0.1", package_prefix="shop.") as client:
+    try:
+        with client.time("pay"):
+            pay()
+    except Exception as error:
+        client.failure("pay.failed", error)
+        raise
+```
+
+`time` measures successful and failed attempts. Use `timing(operation, elapsed_ns)` for an existing nanosecond timer. Failures include the exception type and up to three matching traceback frames. Only pass the optional third argument to `failure` for an already redacted message. Closing waits up to one second for the worker to drain.
+
+The Go and Python clients use only their standard libraries. Share one instance per service. Each uses a background sender with a queue of 128 reports. New reports are dropped when full. Invalid labels and negative durations are ignored. Both encode whole microseconds, capped at 4,294,967,295.
+
+### Browser client
+
+Import [the TypeScript client](clients/browser/index.ts) into your application. Browsers need an application-owned HTTP relay to reach the private UDP collector.
+
+```ts
+import { Telemetry } from "./clients/browser/index.ts"
+
+const client = new Telemetry("/metrics")
+const start = performance.now()
+try {
+    await pay()
+    client.timing("pay", performance.now() - start)
+} catch (error) {
+    client.failure("pay.failed", "PaymentError")
+    throw error
+}
+```
+
+The client accepts elapsed milliseconds and sends a same-origin POST with an empty body and one `X-Telemetry-Report` header. Its value is `timing <operation> <duration_us>` or `failure <group> <type>`, with single spaces between fields. All names follow the label rules above. Requests omit the referrer, reject redirects and time out after five seconds. At four concurrent requests, new reports are dropped.
+
+Authenticate the relay like the rest of the application. Allow only known names and unsigned 32-bit microsecond values. Set the service on the server, use a UDP client to send one report and respond with HTTP 204. For example, the Java client accepts `timing(operation, micros * 1000L)` and `failure(group, exceptionType)`. Keep the collector private and never forward arbitrary browser text.
 
 ## How the numbers work
 
@@ -110,6 +174,8 @@ Run `make web` to regenerate the PureScript methods. Call `Connect.Client.server
 | --- | --- |
 | `make test` | Connect framing, Unison decoder, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
+| `make test-go`, `make test-python` | Loopback UDP reports checked against the schema with protoc, limits, redaction and shutdown |
+| `make test-browser` | HTTP relay format, duration conversion, privacy, concurrency and failed requests |
 | `make integration` | Disposable native databases and collectors on loopback, chronological windows, late and repeated writes, store restarts, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
 | `make demo` | End-to-end UDP and browser check on a running development server |
 | `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Test data stays visible until expiry. |
