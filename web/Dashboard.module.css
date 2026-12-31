@@ -48,84 +48,108 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
+  gap: 8px 12px;
   margin: 2rem 0 0.65rem;
 }
 
-.heading h2, .filters {
+.heading h2 {
   margin: 0;
 }
 
-.filters {
-  padding: 0;
-  border: 0;
-  font-size: 0.86rem;
-  color: light-dark(#506278, #a4b6cb);
-}
-
-.filters legend {
-  float: left;
-  padding: 8px 12px 8px 0;
-}
-
-.filters div {
-  display: flex;
-  padding: 3px;
-  background: light-dark(#e8edf3, #222e3e);
-  border-radius: 8px;
-}
-
-.filters label {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  cursor: pointer;
-  font-weight: 600;
-  white-space: nowrap;
-  border-radius: 5px;
-}
-
-.filters input {
+.filterLabel {
   position: absolute;
-  opacity: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.filters label:hover {
-  color: light-dark(#172436, #e3ebf5);
+.filters {
+  font: 600 0.86rem/1.5 system-ui, sans-serif;
+  color: inherit;
+  background: light-dark(white, #18212d);
+  border: 1px solid light-dark(#c6cfda, #485971);
+  border-radius: 6px;
+  padding: 5px 9px;
+  cursor: pointer;
 }
 
-.filters label:has(:checked) {
-  background: light-dark(white, #40526a);
-  color: light-dark(#172436, white);
-  box-shadow: 0 1px 3px #0002;
+.filters:hover {
+  border-color: light-dark(#8291a5, #91a6bf);
 }
 
-.filters label:has(:focus-visible) {
+.filters:focus-visible {
   outline: 2px solid light-dark(#06579e, #8cc7ff);
+  outline-offset: 2px;
 }
 
-.yellowDot, .redDot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: light-dark(#dca600, #ffe37e);
-}
+@supports (appearance: base-select) {
+  .filters, .filters::picker(select) {
+    appearance: base-select;
+  }
 
-.redDot {
-  background: light-dark(#ce3945, #ff8996);
-}
+  .filters {
+    width: 9.75rem;
+  }
 
-.yellowDot + .redDot {
-  margin-left: -4px;
-}
+  .filters::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border: inherit;
+    border-radius: 8px;
+    background: light-dark(white, #18212d);
+    color: inherit;
+    box-shadow: 0 4px 16px #0002;
+  }
 
-@media (max-width: 380px) {
-  .filters legend {
-    float: none;
-    padding: 0 0 4px;
+  .filters option, .filters selectedcontent {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .filters option {
+    padding: 7px 9px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .filters option:checked, .filters option:hover, .filters option:focus-visible {
+    background: light-dark(#eef2f6, #2b3b50);
+  }
+
+  .filters option::checkmark {
+    order: 1;
+    margin-left: auto;
+  }
+
+  .filters :is(option, selectedcontent) > span {
+    display: flex;
+    gap: 2px;
+  }
+
+  .filters option > span {
+    width: 31px;
+    justify-content: flex-end;
+  }
+
+  .greenDot, .yellowDot, .redDot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+
+  .greenDot {
+    background: light-dark(#289967, #91edba);
+  }
+
+  .yellowDot {
+    background: light-dark(#dca600, #ffe37e);
+  }
+
+  .redDot {
+    background: light-dark(#ce3945, #ff8996);
   }
 }
 

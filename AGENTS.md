@@ -11,3 +11,4 @@
 - Replays must preserve the run identity and timestamp. Keep 1 ms deduplication on every relevant storage and query node. Separate idle intervals from missing ones. A graceful stop closes the current interval. Collector health and traffic routing are independent.
 - Keep the 25-hour retention setting on both stores in every deployment. Keep local URLs configurable including their full paths. Preserve private-network defaults and mark partial and stale data.
 - Run `make test` for source changes, `make integration` for collection/storage changes and `make check-deploy` for deployment changes. Check the real dashboard after UI or wire changes. Keep README and the deployment guide aligned with commands and behavior.
+- When changing the design, include screenshots of the updated interface in the final answer.

@@ -69,7 +69,8 @@ verify fixture = do
         yellowOrRed = filtered YellowOrRed updated
         red = filtered Red updated
         noMatch = filtered Red current
-      for_ [ "Any window", "≥ 300 ms", "≥ 3 s", "validate", "1 s", "100 ms", "10 ms" ] \part ->
+      for_ [ "<select ", "<selectedcontent>", "Filter p99 latency in any window", "≥ 300 ms", "≥ 3 s"
+           , "validate", "1 s", "100 ms", "10 ms" ] \part ->
         check (contains (Pattern part) yellowOrRed) ("Missing filtered content " <> part)
       for_ [ yellowOrRed, red ] \result -> do
         check (contains (Pattern "refund") result) "Missing red operation found only in the oldest window"

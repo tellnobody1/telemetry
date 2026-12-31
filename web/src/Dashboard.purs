@@ -12,11 +12,11 @@ import Data.String (joinWith)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Proto.Timestamp (isoFormat)
-import React.Basic (JSX, empty, fragment)
+import React.Basic (JSX, ReactComponent, element, empty, fragment)
 import React.Basic.DOM (text)
 import React.Basic.DOM as D
-import React.Basic.DOM.Events (target)
-import React.Basic.Events (handler, handler_)
+import React.Basic.DOM.Events (target, targetValue)
+import React.Basic.Events (handler)
 import Web.DOM.Element as Element
 import Wire (ErrorGroup, Latency, Snapshot, Window)
 
@@ -25,9 +25,13 @@ foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
   , warning :: String, sample :: String, count :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
-  , heading :: String, filters :: String, yellowDot :: String, redDot :: String
+  , heading :: String, filterLabel :: String, filters :: String
+  , greenDot :: String, yellowDot :: String, redDot :: String
   , updates :: String, dark :: String
   }
+
+-- react-basic-dom does not yet provide this native element.
+foreign import selectedContent :: ReactComponent {}
 
 type State = { snapshot :: Maybe Snapshot, failed :: Boolean, updates :: Boolean }
 
@@ -67,8 +71,6 @@ meta message = D.span { className: styles.meta, children: [ text message ] }
 
 data LatencyFilter = All | YellowOrRed | Red
 
-derive instance Eq LatencyFilter
-
 type FilterControl = { selected :: LatencyFilter, select :: LatencyFilter -> Effect Unit }
 
 thresholdUs :: LatencyFilter -> Number
@@ -83,26 +85,30 @@ matchesLatency selected t = t.count /= "0" && t.p99Us >= thresholdUs selected
 latencyFilters :: FilterControl -> JSX
 latencyFilters { selected, select } =
   let
+    choices = [ All, YellowOrRed, Red ]
+    value = toString <<< thresholdUs
+    label All = "All"
+    label choice = "≥ " <> durationLabel (thresholdUs choice)
     dot color = D.span { className: color }
-    option choice dots = D.label_
-      [ D.input
-          { type: "radio", name: "latency", checked: selected == choice
-          , onChange: handler_ (select choice)
-          }
-      , fragment dots
-      , text (if choice == All then "All" else "≥ " <> durationLabel (thresholdUs choice))
-      ]
-  in D.fieldset
-    { className: styles.filters
-    , children:
-        [ D.legend_ [ text "Any window" ]
-        , D.div_
-            [ option All []
-            , option YellowOrRed [ dot styles.yellowDot, dot styles.redDot ]
-            , option Red [ dot styles.redDot ]
-            ]
-        ]
-    }
+    dots All = [ dot styles.greenDot, dot styles.yellowDot, dot styles.redDot ]
+    dots YellowOrRed = [ dot styles.yellowDot, dot styles.redDot ]
+    dots Red = [ dot styles.redDot ]
+    option choice = D.option
+      { key: value choice, value: value choice
+      , children: [ D.span_ (dots choice), text (label choice) ]
+      }
+    description = "Filter p99 latency in any window"
+  in fragment
+    [ D.label { className: styles.filterLabel, htmlFor: "latency", children: [ text description ] }
+    , D.select
+        { className: styles.filters, id: "latency", title: description, value: value selected
+        , onChange: handler targetValue \input ->
+            case Array.find (\choice -> Just (value choice) == input) choices of
+              Just choice -> select choice
+              Nothing -> pure unit
+        , children: Array.cons (D.button_ [ element selectedContent {} ]) (map option choices)
+        }
+    ]
 
 view :: Boolean -> Effect Unit -> FilterControl -> State -> JSX
 view dark toggleTheme filters { snapshot, failed, updates } = D.main
@@ -111,7 +117,7 @@ view dark toggleTheme filters { snapshot, failed, updates } = D.main
       <> (if updates then " " <> styles.updates else "")
   , onDoubleClick: handler target \eventTarget ->
       case Element.fromEventTarget eventTarget of
-        Just element | Array.elem (Element.localName element) [ "main", "header", "section" ] -> toggleTheme
+        Just node | Array.elem (Element.localName node) [ "main", "header", "section" ] -> toggleTheme
         _ -> pure unit
   , children:
       [ D.header_
