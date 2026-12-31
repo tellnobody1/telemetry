@@ -53,7 +53,8 @@ verify fixture = do
             ("Expected " <> color <> " " <> label <> " for " <> show us <> " µs")
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
       check (not current.updates && not failed.updates && refreshed.updates) "Animate only after a second valid snapshot"
-      check (contains (Pattern ">1 timing</span>") html) "Missing singular timing count"
+      check (contains (Pattern ">1 timing</span></td>") html) "Expected plain timing count"
+      check (contains (Pattern ">1 error</summary>") html) "Expected plain error count"
       checkDuration 999.0 "fast" "999 µs"
       checkDuration 1000.0 "fast" "1 ms"
       checkDuration 299999.0 "fast" "299 ms"

@@ -20,7 +20,7 @@ foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
   , warning :: String, sample :: String, count :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
-  , updates :: String, value :: String
+  , updates :: String
   }
 
 type State = { snapshot :: Maybe Snapshot, failed :: Boolean, updates :: Boolean }
@@ -141,8 +141,7 @@ matrix windows { title, label, noData } entries identityOf render =
         }
     ]
 
--- Key only the visible value so a change leaves the surrounding cell and
--- any open error details intact. Sub-unit changes keep the same key.
+-- Restart the transition only when the displayed duration changes.
 duration :: Number -> JSX
 duration us =
   let
@@ -155,25 +154,22 @@ duration us =
       | ms < 300.0 = styles.fast
       | ms < 3000.0 = styles.moderate
       | otherwise = styles.slow
-  in D.strong { key: label, className: color <> " " <> styles.value, children: [ text label ] }
+  in D.strong { key: label, className: color, children: [ text label ] }
 
-countLabel :: String -> String -> JSX
-countLabel count unit = D.span
-  { key: count, className: styles.value
-  , children: [ text (count <> " " <> unit <> if count == "1" then "" else "s") ]
-  }
+countLabel :: String -> String -> String
+countLabel count unit = count <> " " <> unit <> if count == "1" then "" else "s"
 
 timing :: Latency -> JSX
 timing { count, p99Us } = fragment
   [ if count == "0" then D.strong_ [ text "—" ] else duration p99Us
-  , D.span { className: styles.meta, children: [ countLabel count "timing" ] }
+  , meta (countLabel count "timing")
   ]
 
 failure :: ErrorGroup -> JSX
 failure group = D.details_
   [ D.summary
       { className: styles.count
-      , children: [ if group.count == "0" then text "Count unavailable" else countLabel group.count "error" ]
+      , children: [ text (if group.count == "0" then "Count unavailable" else countLabel group.count "error") ]
       }
   , meta ("First " <> timestamp group.firstUnix)
   , meta ("Last " <> timestamp group.lastUnix)
