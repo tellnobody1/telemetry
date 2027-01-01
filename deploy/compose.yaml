@@ -39,7 +39,7 @@ services:
 
   logs:
     image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=25h]
+    command: [-storageDataPath=/data, -retentionPeriod=1y]
     volumes:
       - logs:/data
     restart: unless-stopped

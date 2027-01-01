@@ -46,7 +46,7 @@ start_metrics() {
 }
 start_logs() {
   "$vl_exe" -storageDataPath="$dir/logs" -httpListenAddr="127.0.0.1:$logs" \
-    -retentionPeriod=25h >"$dir/vl.log" 2>&1 &
+    -retentionPeriod=1y >"$dir/vl.log" 2>&1 &
   vl=$!
   ready "$vl" "$logs" health
 }

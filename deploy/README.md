@@ -6,11 +6,11 @@ Use trusted private networks. These examples provide no TLS or application authe
 
 ## Retention and upgrades
 
-Set `-retentionPeriod=1y` on single-node VictoriaMetrics or every `vmstorage` node. This retains all metrics for a year, including timing bins and collector health. Size the metrics volumes accordingly. Keep `-retentionPeriod=25h` on VictoriaLogs or every `vlstorage` node for sampled exception details.
+Set `-retentionPeriod=1y` on both VictoriaMetrics and VictoriaLogs. In a cluster, apply it to every `vmstorage` and `vlstorage` node. Size both sets of volumes for a year of data. VictoriaMetrics retains timing bins, error counts, timestamps and collector health. VictoriaLogs retains sampled exception details.
 
 Restart the storage processes with the new flags and their existing volumes. Deploy the collector and web assets together. The dashboard reads error counts and first and last seen directly from VictoriaMetrics for the year ending at the snapshot cutoff. Latency windows remain 5 minutes, 1 hour and 24 hours.
 
-Collectors need no persistent volume. Earlier versions also wrote interval metrics to VictoriaMetrics. The new version reads those points directly and does not import local totals. Increasing retention cannot recover metrics already deleted.
+Collectors need no persistent volume. Earlier versions also wrote interval metrics to VictoriaMetrics. The new version reads those points directly and does not import local totals. Increasing retention cannot recover metrics or log examples already deleted.
 
 ## Single server
 

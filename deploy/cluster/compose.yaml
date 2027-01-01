@@ -71,7 +71,7 @@ services:
   vlstorage:
     profiles: [storage]
     image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=25h]
+    command: [-storageDataPath=/data, -retentionPeriod=1y]
     ports:
       - "${NODE_IP}:9428:9428"
     volumes:

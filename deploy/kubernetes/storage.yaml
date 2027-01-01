@@ -91,7 +91,7 @@ spec:
       containers:
         - name: vlstorage
           image: victoriametrics/victoria-logs:v1.57.0
-          args: [-storageDataPath=/data, -retentionPeriod=25h]
+          args: [-storageDataPath=/data, -retentionPeriod=1y]
           readinessProbe:
             httpGet: {path: /health, port: 9428}
           volumeMounts:

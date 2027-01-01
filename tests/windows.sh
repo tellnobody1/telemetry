@@ -27,8 +27,10 @@ request() { curl -fsS --noproxy '*' --max-time 5 "$@"; }
 for _ in 1 2; do
   bucket 1200 B 266 99 4 | request "$VM_WRITE_URL" --data-binary @-
 done
+# The latest available example can be much older than the last occurrence.
+sample=$((t-old-1))
 request "$VL_WRITE_URL?_stream_fields=source,svc" -H 'Content-Type: application/stream+json' --data-binary @- <<LOGS
-{"source":"telemetry.v1","svc":"fixture","key":"charge","_time":"$((t-121))","sample":"$((t-121))","kind":"Timeout","detail":"sample","frames":"[]","_msg":"Timeout"}
+{"source":"telemetry.v1","svc":"fixture","key":"charge","_time":"$sample","sample":"$sample","kind":"Timeout","detail":"sample","frames":"[]","_msg":"Timeout"}
 LOGS
 
 TELEMETRY_PROXY_TOKEN="$service" UDP_PORT=$a HTTP_PORT=$a scripts/run.sh > "$dir/collector.log" 2>&1 &
@@ -49,7 +51,7 @@ check_view() {
   for _ in {1..28}; do
     if request -H "X-Telemetry-Proxy-Token: $service" -H 'Content-Type: application/proto' -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
       protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
-      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" -v first="$((t-old-3))" -v last="$((t-121))" '
+      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" -v first="$((t-old-3))" -v last="$((t-121))" -v sample="$sample" '
         $1 == "cutoff_unix:" {cutoff=$2}
         $1 == "seconds:" {w=$2}
         $1 == "operation:" {timing=1; edge=($2=="\"expires\""); if(edge) seen[w]++}
@@ -60,6 +62,7 @@ check_view() {
         edge && ($1 == "count:" || $1 == "p99_us:") {next}
         $1 == "count:" {gsub(/"/,"",$2); if(timing) n[w]=$2; else total=$2}
         $1 == "p99_us:" {p[w]=$2}
+        $1 == "sample_unix:" {ts=$2}
         $1 == "exception_message:" && $2 == "\"sample\"" {samples++}
         $1 == "stale:" {s=$2}
         $1 == "samples_unavailable:" {m=$2}
@@ -68,7 +71,8 @@ check_view() {
           windows=ok(300,1,1000000) && ok(3600,100,100000) && ok(86400,10000,10000)
           boundary=(seen[300]+0==(cutoff<expiry) && seen[3600]==1 && seen[86400]==1)
           errors=(groups==1 && total==87 && earliest==first && latest==last && gap=="false")
-          exit !(windows && boundary && errors && s==stale && m==missing && samples==(missing=="true"?0:1))
+          example=(missing=="true" ? (ts==0 && samples==0) : (ts==sample && samples==1))
+          exit !(windows && boundary && errors && s==stale && m==missing && example)
         }' "$dir/snapshot"
     then echo "All windows passed with stale=$1 and missing samples=$2"; return; fi
     sleep 1

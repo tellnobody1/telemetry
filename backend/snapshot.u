@@ -108,7 +108,6 @@ refresh stores cutoff =
     Right value -> value
     Left _ -> Samples Map.empty true
   (Samples items logsPartial) = samples
-  -- An expired log example is normal for a historical group.
-  noSample = cases (k,parts) -> (lookupCount "last" parts + 90000 >= cutoff) && not (Map.contains k items)
+  noSample = cases (k,_) -> not (Map.contains k items)
   errors = pack (List.map (errorBytes samples) entries)
   Snapshot cutoff (pack [!short,!hour,!day]) false (logsPartial || List.any noSample entries) errors gap

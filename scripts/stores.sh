@@ -108,5 +108,5 @@ esac
 failed=0
 # One immutable point per series and timestamp. Keep exact retries only once.
 manage_store metrics "$metrics" 8428 -retentionPeriod=1y -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m
-manage_store logs "$logs" 9428 -retentionPeriod=25h
+manage_store logs "$logs" 9428 -retentionPeriod=1y
 exit "$failed"
