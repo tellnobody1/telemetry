@@ -1,6 +1,6 @@
 -- These URLs include the full path, so the same binary can use cluster
 -- gateways or single-node endpoints.
-structural type Stores = Stores Text Text Text Text
+structural type Stores = Stores Text Text HostName Port
 
 post : Text -> Text -> Body ->{IO, Exception, Threads} HttpResponse
 post url mime body =
@@ -41,36 +41,6 @@ writeMetrics stores data =
   if data == "" then ()
   else
     _ = post write "text/plain; charset=utf-8" (Body.fromText data)
-    ()
-
--- LogsQL uses [start,end), so stamp each immutable summary at the left edge.
-errorFields : Text -> Nat -> Nat -> [(Text,Json)]
-errorFields run start n =
-  [("source",Json.text "telemetry.errors.v1"),("run",Json.text run),
-   ("_time",Json.text (Nat.toText start)),("n",Json.text (Nat.toText n))]
-
-renderError : Text -> Nat -> ((Text,Text),Occurrences) -> Text
-renderError run start = cases
-  ((svc,key),Occurrences n first last (Incident kind msg frames)) ->
-    stack = Json.toText (Json.array (List.map Json.text frames))
-    fields = [
-      ("svc",Json.text svc),("key",Json.text key),
-      ("first_seen",Json.text (Nat.toText first)),("last_seen",Json.text (Nat.toText last)),
-      ("kind",Json.text kind),("_msg",Json.text kind),("detail",Json.text msg),("frames",Json.text stack)]
-    Json.toText (Json.object (errorFields run start n List.++ fields))
-
-writeErrors : Stores -> Text -> Nat -> Map (Text,Text) Occurrences -> Optional Nat ->{IO, Exception, Threads} ()
-writeErrors stores run start groups gap =
-  (Stores _ _ write _) = stores
-  rows = List.map (renderError run start) (Map.toList groups)
-  -- A zero-count marker without a service or key flags incomplete coverage.
-  lines = match gap with
-    None -> rows
-    Some t -> Json.toText (Json.object (errorFields run t 0)) +: rows
-  if List.isEmpty lines then ()
-  else
-    body = Text.join "\n" lines ++ "\n"
-    _ = post (write ++ "?_stream_fields=source,svc") "application/stream+json" (Body.fromText body)
     ()
 
 -- Decode only the JSON envelopes used by the database APIs.
@@ -119,46 +89,3 @@ fetchMetrics stores cutoff query =
     Some (Json.Boolean true) -> true
     _ -> false
   (partial, asList (required "missing result" (prop "result" data)))
-
--- Each (service, key, run, interval) has one immutable count n. Count distinct
--- starts for each n so a replay contributes nothing extra. Carry an entire
--- example from the latest row through both stages, even on timestamp ties.
-errorQuery : Text
-errorQuery =
-  Text.join " | " [
-    "source:=\"telemetry.errors.v1\"",
-    "stats by (svc,key,run,n) count_uniq(_time) as intervals, min(first_seen) as earliest, max(last_seen) as latest, row_max(last_seen,kind,detail,frames) as example",
-    "math n * intervals as occurrences",
-    "stats by (svc,key) sum(occurrences) as total, min(earliest) as first_seen, max(latest) as last_seen, field_max(latest,example) as sample",
-    "unpack_json from sample",
-    "fields svc,key,total,first_seen,last_seen,kind,detail,frames"]
-
--- The VictoriaLogs retention unit 1M is exactly 31 days.
-errorMonth : Nat
-errorMonth = 31 * 86400
-
-decodeError : Nat -> Text ->{Exception} Optional ((Text,Text),Occurrences)
-decodeError cutoff line =
-  row = Json.fromText line
-  number name = Nat.fromTextOrFail (valueOf name row)
-  total = number "total"
-  if total == 0 then None
-  else
-    first = number "first_seen"
-    last = number "last_seen"
-    require ((first >= cutoff - errorMonth) && (first <= last) && (last < cutoff)) "error outside snapshot"
-    frames = List.map asText (asList (Json.fromText (valueOf "frames" row)))
-    detail = match prop "detail" row with
-      None -> ""
-      Some t -> asText t
-    sample = Incident (valueOf "kind" row) detail frames
-    Some ((valueOf "svc" row,valueOf "key" row),Occurrences total first last sample)
-
-fetchErrors : Stores -> Nat ->{IO, Exception, Threads} ([((Text,Text),Occurrences)],Boolean)
-fetchErrors stores cutoff =
-  (Stores _ _ _ url) = stores
-  response = form url [("query",errorQuery),("start",Nat.toText (cutoff - errorMonth)),("end",Nat.toText cutoff),("allow_partial_response","1")]
-  partial = List.any (s -> s != "false") (Headers.getValues "vl-partial-response" (HttpResponse.headers response))
-  lines = List.filter (s -> s != "") (Text.lines (HttpResponse.bodyText response))
-  groups = List.filterMap (decodeError cutoff) lines
-  (groups,partial || (List.size groups != List.size lines))

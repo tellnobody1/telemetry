@@ -7,12 +7,12 @@ services:
       COLLECTOR_ID: ${NODE_IP}
       VM_WRITE_URL: http://vminsert:8480/insert/0/prometheus/api/v1/import/prometheus
       VM_QUERY_URL: http://vmselect:8481/select/0/prometheus/api/v1/query
-      VL_WRITE_URL: http://vlrouter:9428/insert/jsonline
-      VL_QUERY_URL: http://vlrouter:9428/select/logsql/query
+      REDIS_HOST: ${REDIS_HOST:?shared Redis private IP required}
+      REDIS_PORT: "6379"
     ports:
       - "${NODE_IP:?private host IP required}:18125:8125/udp"
       - "${NODE_IP}:18080:8080"
-    depends_on: [vminsert, vmselect, vlrouter]
+    depends_on: [vminsert, vmselect]
     stop_grace_period: 30s
     restart: unless-stopped
 
@@ -50,13 +50,6 @@ services:
       - -search.cacheTimestampOffset=1m
     restart: unless-stopped
 
-  vlrouter:
-    image: victoriametrics/victoria-logs:v1.57.0
-    command:
-      - -storageNode=${STORE_A}:9428,${STORE_B}:9428
-      - -search.allowPartialResponse
-    restart: unless-stopped
-
   vmstorage:
     profiles: [storage]
     image: victoriametrics/vmstorage:v1.159.0-cluster
@@ -68,19 +61,19 @@ services:
       - metrics:/data
     restart: unless-stopped
 
-  vlstorage:
-    profiles: [storage]
-    image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=1M]
+  redis:
+    profiles: [redis]
+    image: redis:8.12.2-alpine
+    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --save, ""]
     ports:
-      - "${NODE_IP}:9428:9428"
+      - "${REDIS_HOST}:6379:6379"
     volumes:
-      - logs:/data
+      - redis:/data
     restart: unless-stopped
 
 volumes:
   metrics:
-  logs:
+  redis:
 
 # One DNS name discovers the same ready backends for both ports.
 configs:

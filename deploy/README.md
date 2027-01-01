@@ -7,11 +7,11 @@ Use trusted private networks. These examples provide no TLS or application authe
 ## Retention and upgrades
 
 - Set `-retentionPeriod=25h` on VictoriaMetrics or every `vmstorage` node for timing bins and collector health. Latency windows remain 5 minutes, 1 hour and 24 hours.
-- Set `-retentionPeriod=1M` on VictoriaLogs or every `vlstorage` node. Size log volumes for one summary per active error group per collector per ten-second interval. VictoriaLogs alone supplies the count, first and last seen and latest example for the rolling 31 days ending at the snapshot cutoff.
+- Point all collectors at one dedicated Redis instance. For each service and error group, Redis keeps the total since the first occurrence, first and last seen, and the latest redacted example. Each new occurrence renews the group’s 31-day lifetime. After 31 days of inactivity the group expires. A later occurrence starts a fresh count.
 
-Back up any history you need before shortening retention. Restart the storage processes with the new flags and their existing volumes. Data older than the new limits becomes eligible for deletion. Collectors need no persistent volume.
+Redis uses a persistent volume at `/data` and an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) with `appendfsync everysec`. Keep the volume across restarts. A crash can lose roughly one second of Redis writes. Losing the volume loses the error history unless you restore a backup. Size memory for active groups and disk for the append-only file and rewrites. Collectors need no persistent volume.
 
-Upgrade all collectors and web assets together. Error totals start with the first new summaries. There is no automatic migration of previous VictoriaMetrics counts, and earlier VictoriaLogs examples lack counts. During a rolling upgrade the new dashboard only counts errors from upgraded collectors.
+Start Redis before upgrading the collectors and web assets. Error totals start with the first writes to Redis. The collector does not import previous error history. During a rolling upgrade only upgraded collectors contribute to the new totals. After all collectors switch, retire the old log services and retain any history you need separately.
 
 ## Single server
 
@@ -22,8 +22,9 @@ build the combined image directly from a checkout with Docker BuildKit.
 docker build --target from-source -t telemetry:combined .
 ```
 
-This target builds both components inside Docker. Configure the four store URLs
-as in [compose.yaml](compose.yaml). Send private UDP traffic to port 8125 and
+This target builds both components inside Docker. Configure `VM_WRITE_URL`,
+`VM_QUERY_URL`, `REDIS_HOST` and `REDIS_PORT` as in [compose.yaml](compose.yaml).
+Send private UDP traffic to port 8125 and
 proxy HTTP to port 8080. The web assets and RPC paths resolve relative to
 the page. For a mount such as `/telemetry/`, redirect the bare prefix to the
 trailing-slash URL and strip the prefix before forwarding. Authenticate the whole
@@ -59,9 +60,9 @@ The collector receives UDP on port 8125. Open [the dashboard](http://127.0.0.1:8
 
 Each collector gets a fresh run identity at startup. The host IP or pod name prefixes that identity for diagnostics. Health checks discover working routes. Collector announcements, ten-second summaries and shutdown records independently determine dashboard coverage.
 
-Both packages start with two independent shards per database. [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) uses separate insert and select gateways on tenant 0. [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/cluster/) runs both gateway roles in one process per replica. The four backend endpoint settings include full paths. The gateway lists refer to all storage nodes, including temporarily offline ones.
+Both packages use two [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) storage shards and separate insert and select gateways on tenant 0. The metrics URLs include full paths. The gateway lists refer to all metrics storage nodes, including temporarily offline ones. Every collector connects directly to the same Redis server on TCP 6379. Redis runs without authentication or TLS in these examples. Restrict access to trusted collectors.
 
-Each shard has persistent storage. Old files can remain until partition cleanup. Storage has no replication. Losing a shard can leave missing results, and losing its disk can permanently lose its data. Preserve storage identities and volumes across restarts. Adding collectors requires no change to the storage node lists.
+Storage has no replication. Losing a metrics shard can leave missing results. A Redis outage affects error reporting across all collectors. Preserve storage identities and volumes across restarts. Adding collectors requires no change to the storage node lists.
 
 ### Docker Compose and Envoy on Linux hosts
 
@@ -71,7 +72,8 @@ Use two Linux hosts with routable private addresses. Run a separate Compose proj
 | --- | --- |
 | UDP 8125 and TCP 8090 on each host | Approved publishers and viewers respectively |
 | UDP 18125 and TCP 18080 on each host | Envoy peers only |
-| TCP 8400, 8401 and 9428 on both storage hosts | Cluster peers only |
+| TCP 8400 and 8401 on both metrics storage hosts | Cluster peers only |
+| TCP 6379 on the Redis host | Collector hosts only |
 
 Build on each host or transfer the two local images to each Docker engine. All hosts must use compatible architectures.
 
@@ -82,14 +84,22 @@ docker build -f deploy/web.Dockerfile -t telemetry-web:local .
 cp -n deploy/cluster/example.env deploy/cluster/.env
 ```
 
-Edit `deploy/cluster/.env` on each host. Set `NODE_IP` to that host's address. Keep `STORE_A`, `STORE_B` and `COLLECTORS_DNS` identical everywhere. Set `COMPOSE_PROFILES=storage` on the two storage hosts only. Start the two storage hosts before adding extra collector hosts.
+Edit `deploy/cluster/.env` on each host. Set `NODE_IP` to that host’s address. Keep `STORE_A`, `STORE_B`, `REDIS_HOST` and `COLLECTORS_DNS` identical everywhere. Set `REDIS_HOST` to the private IPv4 address of the single Redis host. The example binds port 6379 only to that address.
+
+| Host | `COMPOSE_PROFILES` |
+| --- | --- |
+| `10.20.0.11` (first metrics shard and Redis) | `storage,redis` |
+| `10.20.0.12` (second metrics shard) | `storage` |
+| Additional collectors | Empty |
+
+Start the Redis host first, then the second storage host and any extra collectors.
 
 ```sh
 docker compose --env-file deploy/cluster/.env -f deploy/cluster/compose.yaml up -d
 curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://10.20.0.11:8090/ready
 ```
 
-To add a collector, start the same project with `COMPOSE_PROFILES=` on another host and add its A record. To retire it, remove the record, wait for DNS and proxy convergence, then stop the backend gracefully. Keep both storage profiles running.
+To add a collector, start the same project with `COMPOSE_PROFILES=` on another host and add its A record. To retire it, remove the record, wait for DNS and proxy convergence, then stop the backend gracefully. Keep both metrics shards and Redis running.
 
 [Envoy](https://www.envoyproxy.io/docs/envoy/latest/configuration/listeners/udp_filters/udp_proxy/#load-balancing-and-unhealthy-host-handling) refreshes DNS and checks HTTP readiness even for UDP targets. Each packet goes to one healthy backend. Each dashboard stream stays on one collector until it ends. On reconnect the proxy can choose another healthy collector. The pinned Envoy version warns about the UDP `cluster` option. Its replacement matcher is marked experimental. Revalidate before upgrading.
 
@@ -97,7 +107,7 @@ Point publishers at a reachable Envoy host. A publisher pinned to a failed **pro
 
 ### Kubernetes
 
-Use a cluster with at least two schedulable workers, a default storage class and a network provider that [enforces NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). The two StatefulSets request four 10 GiB persistent volumes in total. Adjust these requests for your workload before first use. The application and each gateway start with two replicas.
+Use a cluster with at least two schedulable workers, a default storage class and a network provider that [enforces NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). The two StatefulSets request three 10 GiB persistent volumes, two for metrics and one for Redis. Adjust these requests for your workload before first use. Keep Redis at one replica. Only telemetry pods in the same namespace can connect to it. The application and each metrics gateway start with two replicas.
 
 Build the same two application images as above. Load them onto every eligible worker, or set `newName` and `newTag` in [kustomization.yaml](kubernetes/kustomization.yaml) to private registry references accessible to those workers. Review the rendered resources and target context before deployment.
 
@@ -111,7 +121,7 @@ kubectl -n telemetry port-forward service/telemetry 8090:8090
 
 The private ClusterIP Service accepts UDP at `telemetry.telemetry.svc:8125` and HTTP at `http://telemetry.telemetry.svc:8090`. Namespace labels `telemetry-publish=true` and `telemetry-view=true` authorize publishers and viewers respectively. Apply these only to trusted namespaces. Port forwarding provides a local dashboard and pins it to one pod. Test UDP and failover from a permitted in-cluster client. External UDP delivery requires a private [UDP-capable load balancer](https://kubernetes.io/docs/reference/networking/service-protocols/#udp).
 
-Scale the `telemetry` Deployment to add or remove collectors. Kubernetes updates the ready endpoints. A long-lived UDP flow can stay on a single pod when more replicas join. Measure failover with your network provider. Each storage StatefulSet has two named endpoints in [gateways.yaml](kubernetes/gateways.yaml). Changing the shard count requires coordinated changes to those lists.
+Scale the `telemetry` Deployment to add or remove collectors. Kubernetes updates the ready endpoints. A long-lived UDP flow can stay on a single pod when more replicas join. Measure failover with your network provider. The `vmstorage` StatefulSet has two named endpoints in [gateways.yaml](kubernetes/gateways.yaml). Changing the metrics shard count requires coordinated changes to those lists.
 
 ## Verification
 
@@ -141,4 +151,5 @@ bun deploy/route-test.mjs 10.20.0.11 http://10.20.0.11:8090 16 drain
 1. Keep the entry point running. During the 30-second transition, stop only the receiving backend with `docker compose --env-file deploy/cluster/.env -f deploy/cluster/compose.yaml stop backend` on that host, or drain the receiving Kubernetes pod. Confirm which collector received traffic before and after from the per-run counts. Restore the stopped backend with the same Compose command ending in `start backend` between runs.
 2. The probe keeps the original sockets open, sends 1 ms timings and reports differences between sent and observed counts by phase. The latest summary can take an extra refresh to appear across shards. The probe waits for a fresh cutoff at least ten seconds past the last send and checks all three windows. Record transition losses separately. UDP offers no delivery guarantee.
 3. In a separate drill, interrupt a collector without a graceful stop. Check for an incomplete window while surviving collectors keep updating. Restore the collector and confirm completed results from its previous run remain visible.
-4. Stop one storage shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**. Repeat independently for metrics and logs. Confirm that a missing log shard triggers a warning for error totals. After recovery, restart a collector and verify that `Snapshot.errors` still includes groups last seen more than 24 hours ago within the past 31 days.
+4. Stop one metrics shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**.
+5. Record an error group’s count and last-seen time. Stop Redis, check for an error reporting warning, then restart Redis with the same volume. Verify that both collectors see the saved group and that new occurrences increase the same count.

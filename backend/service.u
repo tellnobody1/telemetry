@@ -3,13 +3,13 @@ env key fallback = match Exception.catch do IO.getEnv key with
   Left _ -> fallback
   Right value -> value
 
-connections : '{IO} Stores
+connections : '{IO, Exception} Stores
 connections = do
   Stores
     (env "VM_WRITE_URL" "http://127.0.0.1:8428/api/v1/import/prometheus")
     (env "VM_QUERY_URL" "http://127.0.0.1:8428/api/v1/query")
-    (env "VL_WRITE_URL" "http://127.0.0.1:9428/insert/jsonline")
-    (env "VL_QUERY_URL" "http://127.0.0.1:9428/select/logsql/query")
+    (HostName (env "REDIS_HOST" "127.0.0.1"))
+    (Port.number (Nat.fromTextOrFail (env "REDIS_PORT" "6380")))
 
 epoch : '{IO, Exception} Nat
 epoch = do Int.truncate0 (Instant.secondsSinceEpoch !Instant.now)
@@ -43,14 +43,13 @@ listen socket state =
   IO.ref.modify state (record now event)
   listen socket state
 
--- Keep at most the timestamp of the latest lost error interval. Its marker
--- covers every earlier loss until the last one ages out of the monthly query.
-publish : Stores -> Text -> Text -> Nat -> Boolean -> Optional Nat -> Interval ->{IO, Exception, Threads} Optional Nat
+-- Retry a coverage warning when Redis recovers, without buffering failed writes.
+publish : Stores -> Text -> Text -> Nat -> Boolean -> Boolean -> Interval ->{IO, Exception, Threads} Boolean
 publish stores source run end stopping pending data =
   (Interval _ groups lost lostErrors malformed) = data
   start = end - 10
-  gap = if lostErrors > 0 then Some start else pending
-  logs = Threads.fork do Exception.catch do writeErrors stores run start groups gap
+  gap = (lostErrors > 0) || pending
+  errors = Threads.fork do Exception.catch do writeErrors stores run start groups gap
   metrics = Exception.catch do
     writeMetrics stores (renderInterval source end data)
     -- A heartbeat alone cannot prove the preceding data write succeeded.
@@ -62,11 +61,11 @@ publish stores source run end stopping pending data =
   if (lost + lostErrors > 0) || (malformed > 0) then
     printLine ("Dropped at capacity: " ++ Nat.toText (lost + lostErrors) ++ ", malformed: " ++ Nat.toText malformed)
   else ()
-  match !logs with
-    Right _ -> None
+  match !errors with
+    Right _ -> false
     Left _ ->
-      printLine "Could not write error summaries to VictoriaLogs."
-      if Map.size groups > 0 then Some start else gap
+      printLine "Could not update error counts in Redis."
+      true
 
 -- One writer replaces the value and its wakeup together, then signals the
 -- old promise. Readers cannot miss a refresh between sending and waiting.
@@ -203,4 +202,4 @@ main = do
       else
         Threads.sleep (Duration.milliseconds +100)
         writer start pending
-    writer born None
+    writer born false

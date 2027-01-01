@@ -4,7 +4,7 @@ See the most recent errors first and compare tail latency across the last 5 minu
 
 ## Run locally
 
-Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Bash, Make, curl, tar, Git, a SHA-256 utility, [Bun](https://bun.sh/) 1.5 and [protoc](https://protobuf.dev/installation/) 37 or newer with its standard includes. Integration tests also use jq and pgrep. The first build requires network access.
+Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Bash, Make, curl, tar, Git, a SHA-256 utility, [Bun](https://bun.sh/) 1.5 and [protoc](https://protobuf.dev/installation/) 37 or newer with its standard includes. Install Redis 7.4 or newer with `redis-server` and `redis-cli` on your path. Integration tests also use jq and pgrep. The first build requires network access.
 
 ```sh
 make dev
@@ -14,7 +14,7 @@ Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make dem
 
 Press Ctrl-C to flush the foreground collector. Alternatively, `make start` runs the whole stack in the background on the default loopback ports. Use `make status` to check it and `make stop` to drain the background collector and stop both databases. Their data stays under `.build/stores/data/` for the next run.
 
-Development runs directly on the host. The build fetches checksum-pinned Unison 2.0.2, VictoriaMetrics and VictoriaLogs releases into `.build/`. It keeps a separate Unison codebase there and installs PureScript tooling under `web/`. No system Unison installation, Docker daemon or Node.js runtime is required. See [deployment](deploy/README.md) for the optional single-server Compose package, distributed Compose with Envoy and Kubernetes.
+Development runs directly on the host. The build fetches checksum-pinned Unison 2.0.2 and VictoriaMetrics releases into `.build/`. Local development starts a dedicated Redis process on loopback port 6380. It keeps a separate Unison codebase there and installs PureScript tooling under `web/`. No system Unison installation, Docker daemon or Node.js runtime is required. See [deployment](deploy/README.md) for the optional single-server Compose package, distributed Compose with Envoy and Kubernetes.
 
 ## Send a report
 
@@ -126,7 +126,7 @@ Authenticate the relay like the rest of the application. Allow only known names 
 
 ## How the numbers work
 
-Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. VictoriaMetrics stores the interval end for its right-inclusive queries. VictoriaLogs stores the interval start for its end-exclusive queries. All three latency windows and the monthly error totals share the same cutoff. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
+Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. VictoriaMetrics stores the interval end for its right-inclusive queries. All three latency windows share the same cutoff. Error rows show the current state in Redis at refresh time. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
 
 The dashboard opens one `WatchSnapshots` server stream (`application/connect+proto`). It receives the current snapshot when available and another on every refresh, including idle intervals and stale results. Slow readers skip intermediate snapshots. On disconnection or 30 seconds of silence the browser marks retained data stale and reconnects automatically. Retries back off from one to ten seconds. The unary `GetSnapshot` RPC (`application/proto`) remains available for one-off reads. Both methods use the same cache and [Protobuf contract](proto/telemetry.proto).
 
@@ -138,13 +138,13 @@ The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds bel
 
 The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
 
-**Errors.** VictoriaLogs holds one summary for each service and error group seen by a collector in a ten-second interval. It contains the count, first and last occurrence times and the latest example. The example includes the exception type, the sender’s redacted message and up to three frames. Expand a row to see the first occurrence and the example.
+**Errors.** Redis keeps one hash per service and error group. Its count starts at the first occurrence and keeps growing while the group is active. Every new last-seen timestamp moves expiry to 31 days after that occurrence. After 31 days of inactivity Redis deletes the group. The next occurrence starts a new count. Expanding a row shows the first occurrence and the latest redacted exception type, message and up to three frames.
 
-For the month ending at the cutoff, LogsQL counts distinct interval starts per service, group, collector run and interval count. Multiplying by the count and summing across runs gives the total. Replays of an immutable summary count once. The query also takes the earliest and latest timestamps and selects the example from the latest occurrence. The dashboard sorts `Snapshot.errors` by last seen, newest first. Groups disappear after a month without errors.
+Every ten seconds each collector sends a count and timestamps for each group it saw. The [Redis update](backend/record.lua) adds counts atomically across collectors. It keeps the earliest timestamp and only replaces the example when last seen advances. Each collector writes in order and gets a unique run ID. Redis remembers the newest interval per run on the group to ignore duplicate writes. These fields also expire after 31 days. The dashboard sorts `Snapshot.errors` by last seen, newest first.
 
-**Cost.** Each interval holds at most 8,192 timing bins and error groups combined. At capacity, the collector drops new keys and marks the affected data incomplete. Keep names stable. Each refresh queries up to a day of timing bins and a full month of error summaries. Exact replay detection uses memory proportional to the number of distinct summaries.
+**Cost.** Each interval holds at most 8,192 timing bins and error groups combined. At capacity, the collector drops new keys and marks the affected data incomplete. Keep names stable. Each backend refreshes its shared snapshot every ten seconds, even with no connected dashboard. It reads up to a day of timing bins and scans the current error keys in batches. Redis stores the latest state per group with no event history to aggregate.
 
-**Failure handling.** Each process gets a fresh run ID. Arrival, idle intervals, successful writes and graceful exits let readers reconstruct timing coverage. A crash can lose the open interval. Writes have a timeout and no durable retry queue. After a failed error write, a running collector retains the timestamp of the most recent loss and sends a coverage marker when writes resume. If it stops before recovery, that marker can be lost. A partial log query or coverage marker flags error totals as incomplete. During a logs outage the dashboard marks error data unavailable and continues refreshing latency. A metrics outage marks the previous snapshot stale.
+**Failure handling.** Arrival, idle intervals, successful writes and graceful exits let readers reconstruct timing coverage. A crash can lose the open interval. Writes have a timeout and no durable retry queue. During a Redis outage the dashboard marks errors unavailable and continues refreshing latency. After losing error writes, a running collector publishes a 31-day coverage warning when Redis recovers. If it stops first, that warning can be lost. A metrics outage marks the previous snapshot stale.
 
 ## Configuration
 
@@ -159,12 +159,12 @@ For the month ending at the cutoff, LogsQL counts distinct interval starts per s
 | `COLLECTOR_ID` | `local`, with a random suffix per run |
 | `VM_WRITE_URL` | `http://127.0.0.1:8428/api/v1/import/prometheus` |
 | `VM_QUERY_URL` | `http://127.0.0.1:8428/api/v1/query` |
-| `VL_WRITE_URL` | `http://127.0.0.1:9428/insert/jsonline` |
-| `VL_QUERY_URL` | `http://127.0.0.1:9428/select/logsql/query` |
+| `REDIS_HOST` | `127.0.0.1` |
+| `REDIS_PORT` | `6380` |
 
-Use complete endpoint URLs without query strings. Keep VictoriaMetrics at `-retentionPeriod=25h` for timing bins and collector health, with `-dedup.minScrapeInterval=1ms` to deduplicate identical replays. Keep VictoriaLogs at `-retentionPeriod=1M` for error summaries. Its [month unit](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/master/lib/flagutil/duration.go#L74-L88) represents a rolling 31 days.
+Use complete VictoriaMetrics endpoint URLs without query strings. Keep `-retentionPeriod=25h` for timing bins and collector health, with `-dedup.minScrapeInterval=1ms` to deduplicate identical replays.
 
-Before restarting existing local stores with `make stop` and `make dev`, back up any history you need. Shorter retention makes older data eligible for deletion. Error totals start with the new summaries. Legacy samples lack counts, and the collector does not import historical error metrics. See [deployment and upgrades](deploy/README.md#retention-and-upgrades).
+Point all collectors at the same dedicated Redis instance on a trusted private network. Redis uses a persistent volume and append-only storage with a one-second sync interval. The collector uses plain TCP without authentication. The native setup binds both stores to loopback. When upgrading, stop the previous services before starting the new ones. Error totals start fresh in Redis. See [deployment and upgrades](deploy/README.md#retention-and-upgrades).
 
 ## Adding a server stream
 
@@ -176,28 +176,13 @@ Run `make web` to regenerate the PureScript methods. Call `Connect.Client.server
 
 | Command | Evidence |
 | --- | --- |
-| `make test` | Connect framing, Unison decoder, monthly error bounds, log encoding, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test` | Connect framing, Unison decoder, Redis protocol and error decoding, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
 | `make test-go`, `make test-python` | Loopback UDP reports checked against the schema with protoc, limits, redaction and shutdown |
 | `make test-browser` | HTTP relay format, duration conversion, privacy, concurrency and failed requests |
-| `make integration` | Disposable native databases and collectors on loopback, latency windows, monthly error totals and examples, late and repeated writes, restart with an empty metrics store, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
+| `make integration` | Disposable native databases and collectors on loopback, latency windows, lifetime error counts and inactivity expiry, independent collectors, late and repeated writes, Redis restart with an empty metrics store, stale results, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
 | `make demo` | End-to-end UDP and browser check on a running development server |
 | `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Use a disposable development instance. |
-| `make benchmark-month` | Timed monthly error queries against disposable native VictoriaLogs, including replay detection, latest example selection and Unison decoding. |
 | `make check-deploy` | Offline rendering of both Compose configurations and Kubernetes resources with Docker Compose and kubectl |
 
-`GET /ready` checks local readiness. The dashboard reports actual data coverage separately. See [the deployment checks](deploy/README.md) for testing a fixed UDP socket through a routing change. For a capacity assessment, measure representative disk growth including background compaction and project it over each store’s retention period. A short benchmark cannot establish a throughput limit or steady disk usage.
-
-### Monthly error benchmark
-
-Run `make benchmark-month` for 12 groups or `make benchmark-month BENCH_GROUPS=48` for the larger workload. Two simulated collectors each produce one summary per group per minute over 31 days. Each summary represents two to six occurrences. Every hundredth interval is replayed. Each query checks the group count, per-group total of 357,120, first and last timestamps, and latest example.
-
-Local results on an 8-core Apple M1 with 16 GiB of RAM and VictoriaLogs v1.57.0 are below. Times include the HTTP request and Unison decoding. The first query follows a store restart with the OS file cache intact. Median and p95 cover the next 20 sequential requests.
-
-| Groups | Unique summaries | Replays | First | Median | p95 |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 89,280 | 894 | 35 ms | 22 ms | 25 ms |
-| 12 | 1,071,360 | 10,728 | 376 ms | 301 ms | 435 ms |
-| 48 | 4,285,440 | 42,912 | 814 ms | 834 ms | 1,089 ms |
-
-All queries finished within the collector’s three-second request timeout. A second run with 12 groups measured 203 ms median and 222 ms p95. These measurements cover one reader on loopback. Concurrent collectors, larger messages and different numbers of active groups can change the result.
+`GET /ready` checks local readiness. The dashboard reports actual data coverage separately. See [the deployment checks](deploy/README.md) for testing a fixed UDP socket through a routing change. For a capacity assessment, measure VictoriaMetrics disk growth over 25 hours, Redis memory per active group and append-only file size during rewrites. A short benchmark cannot establish a throughput limit or steady disk usage.

@@ -6,70 +6,80 @@ mkdir -p .build/stores/data
 cd .build/stores
 dir=$PWD
 metrics=v1.159.0
-logs=v1.57.0
+redis=$(command -v redis-server || true)
 
-# SHA-256 digests of the official single-node release archives.
+# SHA-256 digests of the official single-node VictoriaMetrics archives.
 case "$(uname -sm)" in
   'Darwin arm64')
     platform=darwin-arm64
-    metrics_sha=28b051ce15d757c5f51777ce8def711f203446ea10d907586ca956ee3057004c
-    logs_sha=0e079cc83d77d805c8adbe0d377bb7a1a3b7e36db0aafe7f13a2506927c76dba ;;
+    metrics_sha=28b051ce15d757c5f51777ce8def711f203446ea10d907586ca956ee3057004c ;;
   'Linux x86_64')
     platform=linux-amd64
-    metrics_sha=0c618112363f0e9e98969f344e3d8f478a523a8e040eb87c386d9d722806127f
-    logs_sha=f4f6b09eb65ce29570ab80db615c324192069be4eeed80f5db5077bd9ac4273c ;;
+    metrics_sha=0c618112363f0e9e98969f344e3d8f478a523a8e040eb87c386d9d722806127f ;;
   'Linux aarch64'|'Linux arm64')
     platform=linux-arm64
-    metrics_sha=84399116f791ab473fb3d9cf0185e8d6cd6f0d2a6cac4f4a251a4613fa04c67d
-    logs_sha=896d1f0a13f9c40563e947548b113b842cc9d50e1280478cf85404ff7a02fb9b ;;
+    metrics_sha=84399116f791ab473fb3d9cf0185e8d6cd6f0d2a6cac4f4a251a4613fa04c67d ;;
   *) echo "Unsupported platform: $(uname -sm)" >&2; exit 1 ;;
 esac
 
-install_store() {
-  local repo=$1 name=$2 version=$3 sha=$4
-  local archive="victoria-$name-$platform-$version.tar.gz"
-  local target="${archive%.tar.gz}"
-  if [[ -x $target ]]; then return; fi
+vm="$dir/victoria-metrics-$platform-$metrics"
+
+install_stores() {
+  if [[ -z $redis ]] || ! command -v redis-cli >/dev/null ||
+      [[ ! $("$redis" --version) =~ v=([0-9]+)\.([0-9]+) ]] ||
+      (( BASH_REMATCH[1] < 7 || (BASH_REMATCH[1] == 7 && BASH_REMATCH[2] < 4) )); then
+    echo 'Install Redis 7.4 or newer with redis-server and redis-cli on PATH.' >&2
+    return 1
+  fi
+  local archive="victoria-metrics-$platform-$metrics.tar.gz"
+  if [[ -x $vm ]]; then return; fi
   if [[ ! -f $archive ]]; then
-    curl -fsSL --retry 2 "https://github.com/VictoriaMetrics/$repo/releases/download/$version/$archive" -o "$archive.part"
+    curl -fsSL --retry 2 "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/$metrics/$archive" -o "$archive.part"
     mv "$archive.part" "$archive"
   fi
   if command -v sha256sum >/dev/null; then
-    printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+    printf '%s  %s\n' "$metrics_sha" "$archive" | sha256sum -c -
   else
-    printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c -
+    printf '%s  %s\n' "$metrics_sha" "$archive" | shasum -a 256 -c -
   fi
-  tar -xzf "$archive" "victoria-$name-prod"
-  mv "victoria-$name-prod" "$target"
-}
-
-install_stores() {
-  install_store VictoriaMetrics metrics "$metrics" "$metrics_sha"
-  install_store VictoriaLogs logs "$logs" "$logs_sha"
+  tar -xzf "$archive" victoria-metrics-prod
+  mv victoria-metrics-prod "$vm"
 }
 
 # Never signal a process identified only by a port or a possibly stale PID.
 owned() {
   [[ $pid =~ ^[1-9][0-9]*$ ]] &&
-    [[ $(ps -ww -p "$pid" -o command=) == "$exe -storageDataPath=$dir/data/$name "* ]]
+    [[ $(ps -ww -p "$pid" -o command=) == "$exe $identity "* ]]
 }
 
 healthy() {
-  curl -fs --noproxy '*' --max-time 1 "$url/health" >/dev/null
+  if [[ $name == redis ]]; then
+    [[ $(env -u REDISCLI_AUTH redis-cli -h 127.0.0.1 -p "$port" --raw PING 2>/dev/null) == PONG ]]
+  else
+    curl -fs --noproxy '*' --max-time 1 "$url/health" >/dev/null
+  fi
 }
 
 manage_store() {
-  local name=$1 version=$2 port=$3
+  local name=$1 exe=$2 port=$3
   shift 3
-  local exe="$dir/victoria-$name-$platform-$version" url="http://127.0.0.1:$port"
+  local url="http://127.0.0.1:$port" identity="-storageDataPath=$dir/data/$name"
+  if [[ $name == redis ]]; then
+    # Preserve the executable and checkout-specific data path for owned().
+    identity="--dir $dir/data/redis"
+    url="redis://127.0.0.1:$port"
+    set -- --dir "$dir/data/redis" --set-proc-title no --bind 127.0.0.1 --port "$port" "$@"
+  else
+    set -- "$identity" -httpListenAddr="127.0.0.1:$port" -inmemoryDataFlushInterval=1s "$@"
+  fi
   local pidfile="$name.pid" pid=''
   if [[ -f $pidfile ]]; then read -r pid < "$pidfile" || true; fi
   case "$action" in
     start)
       if ! owned; then
-        if healthy; then echo "$url already in use" >&2; return 1; fi
-        nohup "$exe" -storageDataPath="$dir/data/$name" -httpListenAddr="127.0.0.1:$port" \
-          -inmemoryDataFlushInterval=1s "$@" < /dev/null > "$name.log" 2>&1 &
+        if [[ $name == metrics ]] && healthy; then echo "$url already in use" >&2; return 1; fi
+        mkdir -p "$dir/data/$name"
+        nohup "$exe" "$@" < /dev/null > "$name.log" 2>&1 &
         pid=$!
         printf '%s\n' "$pid" > "$pidfile"
       fi
@@ -99,7 +109,7 @@ action=${1:-start}
 case "$action" in
   install) install_stores; exit ;;
   paths)
-    printf '%s\n' "$dir/victoria-metrics-$platform-$metrics" "$dir/victoria-logs-$platform-$logs"
+    printf '%s\n' "$vm" "$redis"
     exit ;;
   start) install_stores ;;
   stop|status) ;;
@@ -107,6 +117,6 @@ case "$action" in
 esac
 failed=0
 # One immutable point per series and timestamp. Keep exact retries only once.
-manage_store metrics "$metrics" 8428 -retentionPeriod=25h -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m
-manage_store logs "$logs" 9428 -retentionPeriod=1M
+manage_store metrics "$vm" 8428 -retentionPeriod=25h -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m
+manage_store redis "$redis" 6380 --appendonly yes --appendfsync everysec --save ""
 exit "$failed"

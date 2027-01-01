@@ -55,45 +55,42 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: vlstorage
+  name: redis
 spec:
   clusterIP: None
   selector:
-    app: vlstorage
+    app: redis
   ports:
-    - {name: logs, port: 9428}
+    - {name: redis, port: 6379}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: vlstorage
+  name: redis
 spec:
-  serviceName: vlstorage
-  replicas: 2
-  podManagementPolicy: Parallel
+  serviceName: redis
+  replicas: 1
   selector:
     matchLabels:
-      app: vlstorage
+      app: redis
   template:
     metadata:
       labels:
-        app: vlstorage
-        tier: stores
+        app: redis
     spec:
       automountServiceAccountToken: false
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: DoNotSchedule
-          labelSelector:
-            matchLabels:
-              app: vlstorage
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
       containers:
-        - name: vlstorage
-          image: victoriametrics/victoria-logs:v1.57.0
-          args: [-storageDataPath=/data, -retentionPeriod=1M]
+        - name: redis
+          image: redis:8.12.2-alpine
+          args: [redis-server, --appendonly, "yes", --appendfsync, everysec, --save, ""]
           readinessProbe:
-            httpGet: {path: /health, port: 9428}
+            exec:
+              command: [redis-cli, -e, ping]
+            periodSeconds: 2
           volumeMounts:
             - {name: data, mountPath: /data}
   volumeClaimTemplates:

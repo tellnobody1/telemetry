@@ -79,10 +79,10 @@ refresh stores cutoff =
   short = Threads.fork do loadWindow stores cutoff 300
   hour = Threads.fork do loadWindow stores cutoff 3600
   day = Threads.fork do loadWindow stores cutoff 86400
-  (entries,gap) = match Exception.catch do fetchErrors stores cutoff with
+  (entries,gap) = match Exception.catch do fetchErrors stores with
     Right value -> value
     Left _ ->
-      printLine "Error summaries unavailable from VictoriaLogs."
+      printLine "Error counts unavailable from Redis."
       ([],true)
   errors = pack (List.map errorBytes entries)
   Snapshot cutoff (pack [!short,!hour,!day]) false gap errors gap

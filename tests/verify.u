@@ -39,23 +39,21 @@ checkConnect = do
 
 checkErrorGroups : '{Exception} ()
 checkErrorGroups = do
-  row first last =
-    Json.toText (Json.object [
-      ("svc",Json.text "api"),("key",Json.text "timeout"),("total",Json.text "7"),
-      ("first_seen",Json.text (Nat.toText first)),("last_seen",Json.text (Nat.toText last)),
-      ("kind",Json.text "Timeout"),("frames",Json.text "[]")])
-  cutoff = errorMonth + 10
-  match decodeError cutoff (row 10 (cutoff - 1)) with
-    Some (("api","timeout"),Occurrences 7 10 last (Incident "Timeout" "" [])) ->
-      require (last == cutoff - 1) "incorrect last occurrence"
-    _ -> Exception.raiseGeneric "incorrect monthly error group" ()
-  bad line = match Exception.catch do decodeError cutoff line with
-    Left _ -> ()
-    Right _ -> Exception.raiseGeneric "invalid error summary accepted" line
-  List.foreach bad [row 9 90,row 10 cutoff,row 20 19,"{}"]
-  match decodeError cutoff "{\"total\":\"0\"}" with
+  require (Redis.command ["GET","调用\r\n"] == Text.toUtf8 "*2\r\n$3\r\nGET\r\n$8\r\n调用\r\n\r\n") "RESP byte lengths"
+  key = Redis.prefix ++ "svc:one|read.timeout"
+  row = [Some "9007199254740993",Some "10",Some "18000000",Some "[\"Timeout\",\"\",\"调用\"]"]
+  match Redis.decodeGroup key row with
+    Some (("svc:one","read.timeout"),Occurrences 9007199254740993 10 18000000 (Incident "Timeout" "" ["调用"])) -> ()
+    _ -> Exception.raiseGeneric "incorrect Redis error group" ()
+  match Redis.decodeGroup key [None,None,None,None] with
     None -> ()
-    Some _ -> Exception.raiseGeneric "coverage marker became an error" ()
+    Some _ -> Exception.raiseGeneric "expired hash became an error" ()
+  bad fields = match Exception.catch do Redis.decodeGroup key fields with
+    Left _ -> ()
+    Right _ -> Exception.raiseGeneric "invalid Redis response accepted" ()
+  bad [Some "1",None,None,None]
+  bad [Some "2",Some "3",Some "2",Some "[\"Timeout\",\"\"]"]
+  bad [Some "0",Some "1",Some "2",Some "[\"Timeout\",\"\"]"]
 
 verify : '{IO, Exception} ()
 verify = do
@@ -89,18 +87,6 @@ verify = do
     Some (Occurrences 2 60 65 (Incident "Timeout" "order 2" ["pay","调用","attempt"])) -> ()
     _ -> Exception.raiseGeneric "wrong error group" ()
   require (renderInterval "run" 70 two == "") "error leaked into metrics"
-  pair = (("api","read.timeout"),Occurrences 2 60 65 (Incident "Timeout" "order 2" ["pay","调用","attempt"]))
-  summary = Json.fromText (renderError "node" 60 pair)
-  check k v = require (valueOf k summary == v) "incorrect error field"
-  check "run" "node"
-  check "_time" "60"
-  check "n" "2"
-  check "first_seen" "60"
-  check "last_seen" "65"
-  check "detail" "order 2"
-  match List.map asText (asList (Json.fromText (valueOf "frames" summary))) with
-    ["pay","调用","attempt"] -> ()
-    _ -> Exception.raiseGeneric "lost exception frames" ()
   five = Map.singleton (bin 1000000) 1
   hour = Map.insert (bin 100000) 99 five
   day = Map.insert (bin 10000) 9900 hour
@@ -124,4 +110,4 @@ verify = do
   require (coverageGap 600 300 [run "a" 0 29 600 1]) "gap hidden by later heartbeat"
   require (coverageGap 600 300 []) "missing collectors"
   require ((slot 599 == 590) && (slot 600 == 600)) "boundary"
-  printLine "PASS: Connect streams, wire, monthly errors, 3 windows, p99 boundaries and coverage"
+  printLine "PASS: Connect streams, wire, Redis errors, 3 windows, p99 boundaries and coverage"

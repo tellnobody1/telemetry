@@ -51,10 +51,10 @@ spec:
               value: http://vminsert:8480/insert/0/prometheus/api/v1/import/prometheus
             - name: VM_QUERY_URL
               value: http://vmselect:8481/select/0/prometheus/api/v1/query
-            - name: VL_WRITE_URL
-              value: http://vlrouter:9428/insert/jsonline
-            - name: VL_QUERY_URL
-              value: http://vlrouter:9428/select/logsql/query
+            - name: REDIS_HOST
+              value: redis
+            - name: REDIS_PORT
+              value: "6379"
           ports:
             - {containerPort: 8125, protocol: UDP}
             - {containerPort: 8080}

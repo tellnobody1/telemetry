@@ -42,7 +42,7 @@ verify fixture = do
         degraded = received (Just (snapshot { stale = true, samplesUnavailable = true })) current
         idle = snapshot { errors = [], windows = map (_ { timings = [], incomplete = false }) snapshot.windows }
         recovered = render (received (Just idle) failed)
-        logsDown = render (received (Just (snapshot { errors = [], errorsIncomplete = true, samplesUnavailable = true })) current)
+        redisDown = render (received (Just (snapshot { errors = [], errorsIncomplete = true, samplesUnavailable = true })) current)
         lagging = received (Just (idle { cutoffUnix = snapshot.cutoffUnix - 10.0 })) current
         missingWindows = received (Just (idle { windows = [] })) current
         incomplete = snapshot
@@ -127,8 +127,8 @@ verify fixture = do
       check (contains (Pattern "First seen unavailable") partial) "Missing timestamp displayed as Unix epoch"
       check (contains (Pattern ">unavailable</td>") partial) "Missing last seen displayed as Unix epoch"
       check (contains (Pattern "examples are unavailable") (render degraded)) "No example loss warning"
-      check (contains (Pattern "Error data unavailable.") logsDown && contains (Pattern "100 ms") logsDown
-        && not (contains (Pattern "No errors reported.") logsDown)) "Log outage presented as idle or lost timings"
+      check (contains (Pattern "Error data unavailable.") redisDown && contains (Pattern "100 ms") redisDown
+        && not (contains (Pattern "No errors reported.") redisDown)) "Redis outage presented as idle or lost timings"
       check (contains (Pattern "No timings reported.") recovered) "Empty timings missing"
       check (contains (Pattern "No errors reported.") recovered) "Empty errors missing"
       check (not (contains (Pattern "stale") recovered || contains (Pattern "checkout") recovered)) "Snapshot failed to expire"

@@ -7,10 +7,11 @@ case "${1:-}" in
 esac
 
 # Render only. Never use an operator's Docker context for deployment or contact Kubernetes.
-unset COMPOSE_PROFILES NODE_IP STORE_A STORE_B COLLECTORS_DNS TELEMETRY_BIND
+unset COMPOSE_PROFILES NODE_IP STORE_A STORE_B REDIS_HOST COLLECTORS_DNS TELEMETRY_BIND
 docker compose --env-file /dev/null -f compose.yaml config --quiet
 cluster=(docker compose --env-file cluster/example.env -f cluster/compose.yaml)
 "${cluster[@]}" config --quiet
+NODE_IP=10.20.0.12 COMPOSE_PROFILES=storage "${cluster[@]}" config --quiet
 COMPOSE_PROFILES="" "${cluster[@]}" config --quiet
 kubectl kustomize kubernetes > /dev/null
 echo 'Single-server, distributed Compose and Kubernetes manifests rendered'

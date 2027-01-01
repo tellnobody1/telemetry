@@ -7,11 +7,11 @@ services:
       BIND_ADDR: 0.0.0.0
       VM_WRITE_URL: http://metrics:8428/api/v1/import/prometheus
       VM_QUERY_URL: http://metrics:8428/api/v1/query
-      VL_WRITE_URL: http://logs:9428/insert/jsonline
-      VL_QUERY_URL: http://logs:9428/select/logsql/query
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
     ports:
       - "${TELEMETRY_BIND:-127.0.0.1}:8125:8125/udp"
-    depends_on: [metrics, logs]
+    depends_on: [metrics, redis]
     stop_grace_period: 30s
     restart: unless-stopped
 
@@ -37,13 +37,13 @@ services:
       - metrics:/data
     restart: unless-stopped
 
-  logs:
-    image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=1M]
+  redis:
+    image: redis:8.12.2-alpine
+    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --save, ""]
     volumes:
-      - logs:/data
+      - redis:/data
     restart: unless-stopped
 
 volumes:
   metrics:
-  logs:
+  redis:

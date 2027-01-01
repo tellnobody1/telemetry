@@ -44,27 +44,27 @@ async function queryTimings(prefix, time, uncached) {
   if (result.isPartial || result.status !== "success") throw new Error("Incomplete metric results")
   return { count: Number(result.data.result[0]?.value[1] ?? 0), ms: (performance.now() - start).toFixed(2) }
 }
-async function queryErrors(prefix, cutoff) {
-  const query = `source:="telemetry.errors.v1" svc:="${prefix}"* | uniq by (svc,key,run,_time,n) | stats sum(n) as total, count() as rows`
-  const params = new URLSearchParams({ query, start: cutoff - 31 * 86400, end: cutoff })
+const redis = new Bun.RedisClient("redis://127.0.0.1:6380")
+async function queryErrors(keys) {
   const start = performance.now()
-  const response = await read(9428, "/select/logsql/query", {}, params)
-  if (response.headers.get("vl-partial-response") === "true") throw new Error("Incomplete log results")
-  const { rows, total } = await response.json()
-  return { count: rows === "0" ? 0 : Number(total), ms: (performance.now() - start).toFixed(2) }
+  const counts = await Promise.all([...keys].map(key => redis.hget(key, "count")))
+  const count = counts.reduce((n, value) => n + Number(value), 0)
+  return { count, ms: (performance.now() - start).toFixed(2) }
 }
 
 async function run(socket, rate, services, operations, groups) {
   const prefix = "bench-" + Date.now() + "-"
   const packets = []
+  const keys = new Set()
   for (let i = 0; i < Math.max(services, operations, groups); i++) {
     const service = prefix + i % services
     const timing = { case: "timing", value: { operation: "op" + i % operations, durationUs: 1000 } }
     const error = { case: "failure", value: { groupId: "g" + i % groups, exceptionType: "Test", exceptionMessage: "synthetic" } }
+    keys.add(`telemetry:error:${service}|${error.value.groupId}`)
     for (const payload of [timing, error]) packets.push(toBinary(Report, create(Report, { service, payload })))
   }
   const beforeVM = disk("metrics")
-  const beforeVL = disk("logs")
+  const beforeRedis = disk("redis")
   const initial = await usage()
   const start = performance.now()
   let sent = 0
@@ -95,15 +95,15 @@ async function run(socket, rate, services, operations, groups) {
     const first = await queryTimings(prefix, cutoff, true)
     await queryTimings(prefix, cutoff, false)
     const repeat = await queryTimings(prefix, cutoff, false)
-    const logs = await queryErrors(prefix, cutoff)
-    if (timings !== first.count || timings !== repeat.count || errors !== logs.count) {
-      console.warn("Visibility lag", { prefix, cutoff, timings, errors, first, repeat, logs })
+    const stored = await queryErrors(keys)
+    if (timings !== first.count || timings !== repeat.count || errors !== stored.count) {
+      console.warn("Visibility lag", { prefix, cutoff, timings, errors, first, repeat, stored })
       continue
     }
     const vm = disk("metrics")
-    const vl = disk("logs")
+    const size = disk("redis")
     console.log(rate, Math.round(sent * 1000 / elapsed), services, operations, groups, sent, timings, errors,
-      sent - timings - errors, cpu, last.rss, vm, vm - beforeVM, vl, vl - beforeVL, first.ms, repeat.ms, logs.ms, lag)
+      sent - timings - errors, cpu, last.rss, vm, vm - beforeVM, size, size - beforeRedis, first.ms, repeat.ms, stored.ms, lag)
     return
   }
   throw new Error("No consistent fresh snapshot within 45 seconds")
@@ -112,8 +112,9 @@ async function run(socket, rate, services, operations, groups) {
 await snapshot()
 const socket = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0 })
 try {
-  console.log("target/s actual/s services ops groups sent timings errors gap cpu% rssKiB vmKiB vmDeltaKiB vlKiB vlDeltaKiB vmUncachedMs vmRepeatMs vlMs lagMs")
+  console.log("target/s actual/s services ops groups sent timings errors gap cpu% rssKiB vmKiB vmDeltaKiB redisKiB redisDeltaKiB vmUncachedMs vmRepeatMs redisMs lagMs")
   for (const test of [[100,1,1,1], [500,1,1,1], [100,8,1,1], [100,1,16,1], [100,1,1,16]]) await run(socket, ...test)
 } finally {
+  redis.close()
   socket.close()
 }

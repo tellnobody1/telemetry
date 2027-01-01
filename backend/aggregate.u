@@ -1,5 +1,5 @@
 -- Timestamps in the API are seconds. Intervals are [start, start+10).
--- MetricsQL uses right-edge timestamps. LogsQL uses the interval start.
+-- MetricsQL uses right-edge timestamps. Redis tracks actual occurrence times.
 slot : Nat -> Nat
 slot now = (now / 10) * 10
 

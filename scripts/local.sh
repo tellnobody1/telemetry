@@ -18,7 +18,7 @@ case "$1" in
     if ! owned; then
       if ready; then echo "$url is already in use" >&2; exit 1; fi
       export BIND_ADDR=127.0.0.1 UDP_PORT=8125 HTTP_PORT=8080
-      unset VM_WRITE_URL VM_QUERY_URL VL_WRITE_URL VL_QUERY_URL
+      unset VM_WRITE_URL VM_QUERY_URL REDIS_HOST REDIS_PORT
       nohup "$launcher" </dev/null >.build/collector.log 2>&1 &
       pid=$!
       echo "$pid" >"$file"

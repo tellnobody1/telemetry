@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark benchmark-month check-deploy
+.PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark check-deploy
 .PHONY: java test-java test-go test-python test-browser
-SOURCES := $(wildcard backend/*.u)
+SOURCES := $(wildcard backend/*.u) backend/record.lua
 RUNTIME := .build/ucm/unison/unisonrt
 
 help:
@@ -21,7 +21,6 @@ help:
 	  'make test-browser Test the TypeScript browser client with Bun' \
 	  'make integration  Exercise storage, rolling windows, collector loss and streaming' \
 	  'make benchmark    Measure the running local dev service' \
-	  'make benchmark-month  Time 31 days of error aggregation in disposable VictoriaLogs' \
 	  'make check-deploy Render optional deployment configs'
 
 setup: .build/code/.installed
@@ -61,8 +60,8 @@ status:
 demo:
 	./scripts/demo.sh
 
-.build/verify.uc .build/monthly.uc: .build/%.uc: $(SOURCES) tests/%.u .build/code/.installed scripts/compile.sh
-	./scripts/compile.sh $*
+.build/verify.uc: $(SOURCES) tests/verify.u .build/code/.installed scripts/compile.sh
+	./scripts/compile.sh verify
 
 test: .build/verify.uc
 	$(RUNTIME) .build/verify.uc
@@ -90,9 +89,6 @@ integration: build
 
 benchmark: web
 	./scripts/benchmark.sh
-
-benchmark-month: .build/monthly.uc
-	./tests/monthly.sh
 
 check-deploy:
 	./deploy/check.sh

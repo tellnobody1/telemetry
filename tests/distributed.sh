@@ -90,14 +90,14 @@ for _ in {1..30}; do
 done
 [[ $drained == true ]] || { echo "Missing stop marker or unexpected error metrics" >&2; exit 1; }
 
-# Reopen the same logs with empty metrics. Both collectors' totals and the
+# Reopen the Redis AOF with empty metrics. Both collectors' totals and the
 # latest example must survive, including the last interval closed on drain.
-kill -TERM "$vm" "$vl"
+kill -TERM "$vm" "$redis"
 wait "$vm"; vm=''
-wait "$vl"; vl=''
+wait "$redis"; redis=''
 mv "$dir/metrics" "$dir/old-metrics"
 start_metrics
-start_logs
+start_redis
 UDP_PORT=$a HTTP_PORT=$a scripts/run.sh >"$dir/restarted.log" 2>&1 &
 first=$!
 ready "$first" "$a" ready
@@ -108,7 +108,7 @@ for _ in {1..35}; do
     grep -q 'count: "106"' "$dir/snapshot" && grep -q 'exception_message: "final"' "$dir/snapshot" &&
     grep -q 'errors_incomplete: false' "$dir/snapshot" && grep -q 'samples_unavailable: false' "$dir/snapshot" &&
     grep -q 'stale: false' "$dir/snapshot"; then
-    echo 'VictoriaLogs restored all 106 errors and the final example after restart with empty metrics'
+    echo 'Redis restored all 106 errors and the final example after restart with empty metrics'
     exit 0
   fi
   sleep 1
