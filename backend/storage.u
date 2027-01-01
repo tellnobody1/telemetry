@@ -32,7 +32,7 @@ renderInterval source end data =
     ((svc,name,b),n) -> emit "bin" (labels svc name ++ ",bin=\"" ++ Nat.toText b ++ "\"") n
   failure = cases
     ((svc,name),Occurrences n first last _) ->
-      l = labels svc name ++ ",history=\"1\""
+      l = labels svc name
       Text.join "" [emit "errors" l n, emit "first" l first, emit "last" l last]
   Text.join "" [Text.join "" (List.map timing (Map.toList bins)), Text.join "" (List.map failure (Map.toList groups)), (if lost > 0 then emit "lost" "" lost else ""), (if malformed > 0 then emit "invalid" "" malformed else "")]
 
@@ -81,20 +81,35 @@ asList = cases
   Json.Array items -> items
   _ -> Exception.raiseGeneric "expected JSON array" ()
 
+tagMetric : Text -> Text -> Text
+tagMetric k expr = "label_set(" ++ expr ++ ",\"part\",\"" ++ k ++ "\")"
+
+-- Query errors independently of latency. Bound the range explicitly since
+-- physical cleanup can lag behind the configured retention period.
+errorQuery : Text
+errorQuery =
+  part name fn =
+    rollup = fn ++ "_over_time(telemetry_" ++ name ++ "[1y])"
+    tagMetric name (fn ++ " by(svc,key)(" ++ rollup ++ ")")
+  Text.join " or " [
+    part "errors" "sum",
+    part "first" "min",
+    part "last" "max",
+    tagMetric "lost" "sum(sum_over_time(telemetry_lost[1y]))"]
+
 -- All rollups use one explicit cutoff. The presence range includes the
 -- preceding edge, to detect loss on the first interval of a window.
 metricsQuery : Nat -> Text
 metricsQuery seconds =
   w = "[" ++ Nat.toText seconds ++ "s]"
   extended = "[" ++ Nat.toText (seconds + 10) ++ "s]"
-  tag k expr = "label_set(" ++ expr ++ ",\"part\",\"" ++ k ++ "\")"
   rollup group fn name = group ++ "(" ++ fn ++ "(telemetry_" ++ name ++ w ++ "))"
   Text.join " or " [
-    tag "bin" (rollup "sum by(svc,key,bin)" "sum_over_time" "bin"),
-    tag "lost" ("sum(sum_over_time(telemetry_lost" ++ w ++ "))"),
-    tag "closed" ("count_over_time(telemetry_closed" ++ w ++ ")"),
-    tag "status" ("max_over_time(telemetry_presence" ++ extended ++ ")"),
-    tag "edge" ("tlast_over_time(telemetry_presence" ++ extended ++ ")")]
+    tagMetric "bin" (rollup "sum by(svc,key,bin)" "sum_over_time" "bin"),
+    tagMetric "lost" ("sum(sum_over_time(telemetry_lost" ++ w ++ "))"),
+    tagMetric "closed" ("count_over_time(telemetry_closed" ++ w ++ ")"),
+    tagMetric "status" ("max_over_time(telemetry_presence" ++ extended ++ ")"),
+    tagMetric "edge" ("tlast_over_time(telemetry_presence" ++ extended ++ ")")]
 
 fetchMetrics : Stores -> Nat -> Text ->{IO, Exception, Threads} (Boolean, [Json])
 fetchMetrics stores cutoff query =

@@ -91,11 +91,11 @@ for _ in {1..30}; do
 done
 [[ $drained == true ]] || { echo "Missing final error or stop marker" >&2; exit 1; }
 
-# Restart against empty stores to simulate expiry of all metric and log points.
+# Reopen the same metrics store with an empty log store. Both collectors’
+# totals, including the final drain, must be readable without any examples.
 kill -TERM "$vm" "$vl"
 wait "$vm"; vm=''
 wait "$vl"; vl=''
-mv "$dir/metrics" "$dir/expired-metrics"
 mv "$dir/logs" "$dir/expired-logs"
 start_metrics
 start_logs
@@ -106,8 +106,9 @@ for _ in {1..35}; do
   if curl -fsS --noproxy '*' --max-time 5 -H 'Content-Type: application/proto' --data-binary '' \
       "http://127.0.0.1:$a/telemetry.v1.Dashboard/GetSnapshot" |
     protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
-    grep -q 'count: "106"' "$dir/snapshot" && ! grep -q 'timings {' "$dir/snapshot"; then
-    echo 'All 106 errors survived a restart with empty time-series and log stores'
+    grep -q 'count: "106"' "$dir/snapshot" && grep -q 'sample_unix: 0' "$dir/snapshot" &&
+    grep -q 'samples_unavailable: true' "$dir/snapshot" && grep -q 'stale: false' "$dir/snapshot"; then
+    echo 'VictoriaMetrics restored all 106 errors after restart without logs'
     exit 0
   fi
   sleep 1

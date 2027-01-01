@@ -69,7 +69,7 @@ manage_store() {
       if ! owned; then
         if healthy; then echo "$url already in use" >&2; return 1; fi
         nohup "$exe" -storageDataPath="$dir/data/$name" -httpListenAddr="127.0.0.1:$port" \
-          -retentionPeriod=25h -inmemoryDataFlushInterval=1s "$@" < /dev/null > "$name.log" 2>&1 &
+          -inmemoryDataFlushInterval=1s "$@" < /dev/null > "$name.log" 2>&1 &
         pid=$!
         printf '%s\n' "$pid" > "$pidfile"
       fi
@@ -107,6 +107,6 @@ case "$action" in
 esac
 failed=0
 # One immutable point per series and timestamp. Keep exact retries only once.
-manage_store metrics "$metrics" 8428 -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m
-manage_store logs "$logs" 9428
+manage_store metrics "$metrics" 8428 -retentionPeriod=1y -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m
+manage_store logs "$logs" 9428 -retentionPeriod=25h
 exit "$failed"

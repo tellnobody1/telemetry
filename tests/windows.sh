@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/fixture.sh"
-# Reproduce the reference distribution by inserting closed intervals. The
-# outlier at 24h expires from latency. The older errors must still count.
+# Older points count only toward error totals. Exercise both sides of the
+# retention period, the latency cutoff and the common snapshot cutoff.
 t=$(( $(date +%s) / 10 * 10 - 10 ))
+old=$((364 * 86400))
 bucket() {
-  local labels="svc=\"fixture\",key=\"charge\",run=\"$2\"" time=$((t-$1))
+  local labels="svc=\"fixture\",key=\"charge\",run=\"$2\"" time=$((t - $1))
   echo "telemetry_bin{$labels,bin=\"$3\"} $4 ${time}000"
   echo "telemetry_errors{$labels} $5 ${time}000"
   echo "telemetry_first{$labels} $((time-3)) ${time}000"
@@ -13,7 +14,9 @@ bucket() {
 }
 request() { curl -fsS --noproxy '*' --max-time 5 "$@"; }
 {
-  bucket 88200 A 400 99999 30
+  bucket $((400 * 86400)) A 400 99999 900
+  bucket "$old" A 400 99999 30
+  bucket -300 B 400 99999 800
   bucket 86400 A 400 99999 40
   bucket 7200 A 213 9900 12
   bucket 120 B 319 1 1
@@ -27,13 +30,6 @@ done
 request "$VL_WRITE_URL?_stream_fields=source,svc" -H 'Content-Type: application/stream+json' --data-binary @- <<LOGS
 {"source":"telemetry.v1","svc":"fixture","key":"charge","_time":"$((t-121))","sample":"$((t-121))","kind":"Timeout","detail":"sample","frames":"[]","_msg":"Timeout"}
 LOGS
-
-# Wait for the previous version's stored points before first startup.
-for _ in {1..30}; do
-  if request "$VM_QUERY_URL" --data-urlencode 'query=sum(sum_over_time(telemetry_errors[25h]))' --data 'nocache=1' |
-     jq -e '.data.result[0].value[1] == "87"' >/dev/null; then break; fi
-  sleep 0.5
-done
 
 TELEMETRY_PROXY_TOKEN="$service" UDP_PORT=$a HTTP_PORT=$a scripts/run.sh > "$dir/collector.log" 2>&1 &
 first=$!
@@ -53,11 +49,13 @@ check_view() {
   for _ in {1..28}; do
     if request -H "X-Telemetry-Proxy-Token: $service" -H 'Content-Type: application/proto' -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
       protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
-      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" -v last="$((t-121))" '
+      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" -v first="$((t-old-3))" -v last="$((t-121))" '
         $1 == "cutoff_unix:" {cutoff=$2}
         $1 == "seconds:" {w=$2}
         $1 == "operation:" {timing=1; edge=($2=="\"expires\""); if(edge) seen[w]++}
         $1 == "errors" {timing=0; edge=0; groups++}
+        $1 == "first_unix:" {earliest=$2}
+        $1 == "errors_incomplete:" {gap=$2}
         $1 == "last_unix:" {latest=$2}
         edge && ($1 == "count:" || $1 == "p99_us:") {next}
         $1 == "count:" {gsub(/"/,"",$2); if(timing) n[w]=$2; else total=$2}
@@ -69,7 +67,8 @@ check_view() {
         END {
           windows=ok(300,1,1000000) && ok(3600,100,100000) && ok(86400,10000,10000)
           boundary=(seen[300]+0==(cutoff<expiry) && seen[3600]==1 && seen[86400]==1)
-          exit !(windows && boundary && groups==1 && total==87 && latest==last && s==stale && m==missing && samples==(missing=="true"?0:1))
+          errors=(groups==1 && total==87 && earliest==first && latest==last && gap=="false")
+          exit !(windows && boundary && errors && s==stale && m==missing && samples==(missing=="true"?0:1))
         }' "$dir/snapshot"
     then echo "All windows passed with stale=$1 and missing samples=$2"; return; fi
     sleep 1

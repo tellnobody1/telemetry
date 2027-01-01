@@ -38,7 +38,7 @@ spec:
       containers:
         - name: vmstorage
           image: victoriametrics/vmstorage:v1.159.0-cluster
-          args: [-storageDataPath=/data, -retentionPeriod=25h, -dedup.minScrapeInterval=1ms]
+          args: [-storageDataPath=/data, -retentionPeriod=1y, -dedup.minScrapeInterval=1ms]
           readinessProbe:
             httpGet: {path: /health, port: 8482}
           volumeMounts:

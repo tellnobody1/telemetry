@@ -4,13 +4,13 @@ Run these commands from the repository root. Local development uses the [root Ma
 
 Use trusted private networks. These examples provide no TLS or application authentication. Restrict UDP input and HTTP dashboard access to approved sources. For published Docker ports, enforce restrictions [where forwarded container traffic is filtered](https://docs.docker.com/engine/network/firewall-iptables/). Synchronize host clocks.
 
-## Error history
+## Retention and upgrades
 
-`Snapshot.errors` replaces `Window.errors`. Update the backend and web assets together and regenerate any other dashboard clients. The UDP contract is unchanged.
+Set `-retentionPeriod=1y` on single-node VictoriaMetrics or every `vmstorage` node. This retains all metrics for a year, including timing bins and collector health. Size the metrics volumes accordingly. Keep `-retentionPeriod=25h` on VictoriaLogs or every `vlstorage` node for sampled exception details.
 
-Keep a dedicated persistent directory for error totals. Containers use `/data/errors` by default. Mount it read/write for UID and GID 1000. All collectors in one installation must see the same files and support atomic file replacement. Totals and first and last timestamps never expire. Exception examples follow VictoriaLogs retention. Back up the directory, monitor its size and expand the volume as needed. Deleting it loses the cumulative history.
+Restart the storage processes with the new flags and their existing volumes. Deploy the collector and web assets together. The dashboard reads error counts and first and last seen directly from VictoriaMetrics for the year ending at the snapshot cutoff. Latency windows remain 5 minutes, 1 hour and 24 hours.
 
-On the first upgrade, drain all old collectors and wait until their final interval is visible in VictoriaMetrics and older than the snapshot cutoff (at least 20 seconds after the drain). Start the new collectors with the same metrics store and an empty history directory. The first complete read imports all still-queryable old error counts into `import.seed`. Partial imports retry. Later starts reuse that file. Expired data cannot be recovered. Avoid running old writers after the import.
+Collectors need no persistent volume. Earlier versions also wrote interval metrics to VictoriaMetrics. The new version reads those points directly and does not import local totals. Increasing retention cannot recover metrics already deleted.
 
 ## Single server
 
@@ -22,8 +22,7 @@ docker build --target from-source -t telemetry:combined .
 ```
 
 This target builds both components inside Docker. Configure the four store URLs
-as in [compose.yaml](compose.yaml) and mount a persistent volume at
-`/data/errors`. Send private UDP traffic to port 8125 and
+as in [compose.yaml](compose.yaml). Send private UDP traffic to port 8125 and
 proxy HTTP to port 8080. The web assets and RPC paths resolve relative to
 the page. For a mount such as `/telemetry/`, redirect the bare prefix to the
 trailing-slash URL and strip the prefix before forwarding. Authenticate the whole
@@ -53,7 +52,7 @@ curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8090/r
 bun deploy/route-test.mjs 127.0.0.1 http://127.0.0.1:8090
 ```
 
-The collector receives UDP on port 8125. Open [the dashboard](http://127.0.0.1:8090). Both ports bind to loopback by default. Set `TELEMETRY_BIND` to a host's private IPv4 address before running Compose for remote access. Database ports stay inside the Compose network. `docker compose -f deploy/compose.yaml down` preserves all three named volumes.
+The collector receives UDP on port 8125. Open [the dashboard](http://127.0.0.1:8090). Both ports bind to loopback by default. Set `TELEMETRY_BIND` to a host's private IPv4 address before running Compose for remote access. Database ports stay inside the Compose network. `docker compose -f deploy/compose.yaml down` preserves both named volumes.
 
 ## Distributed deployments
 
@@ -61,7 +60,7 @@ Each collector gets a fresh run identity at startup. The host IP or pod name pre
 
 Both packages start with two independent shards per database. [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) uses separate insert and select gateways on tenant 0. [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/cluster/) runs both gateway roles in one process per replica. The four backend endpoint settings include full paths. The gateway lists refer to all storage nodes, including temporarily offline ones.
 
-Each shard has persistent storage and a 25-hour retention setting. The latency table covers up to 24 hours. The error table uses the shared history directory. Old files can remain until partition cleanup. Storage has no replication. Losing a shard can leave missing results, and losing its disk can permanently lose its data. Preserve storage identities and volumes across restarts. Adding collectors requires no change to the storage node lists.
+Each shard has persistent storage. Old files can remain until partition cleanup. Storage has no replication. Losing a shard can leave missing results, and losing its disk can permanently lose its data. Preserve storage identities and volumes across restarts. Adding collectors requires no change to the storage node lists.
 
 ### Docker Compose and Envoy on Linux hosts
 
@@ -82,7 +81,7 @@ docker build -f deploy/web.Dockerfile -t telemetry-web:local .
 cp -n deploy/cluster/example.env deploy/cluster/.env
 ```
 
-Mount a shared filesystem on every collector host and set `ERROR_HISTORY_DIR` in `deploy/cluster/.env` to the existing directory on that mount. Set `NODE_IP` to that host's address. Keep `STORE_A`, `STORE_B` and `COLLECTORS_DNS` identical everywhere. Set `COMPOSE_PROFILES=storage` on the two storage hosts only. Start the two storage hosts before adding extra collector hosts.
+Edit `deploy/cluster/.env` on each host. Set `NODE_IP` to that host's address. Keep `STORE_A`, `STORE_B` and `COLLECTORS_DNS` identical everywhere. Set `COMPOSE_PROFILES=storage` on the two storage hosts only. Start the two storage hosts before adding extra collector hosts.
 
 ```sh
 docker compose --env-file deploy/cluster/.env -f deploy/cluster/compose.yaml up -d
@@ -97,7 +96,7 @@ Point publishers at a reachable Envoy host. A publisher pinned to a failed **pro
 
 ### Kubernetes
 
-Use a cluster with at least two schedulable workers, a default storage class and a network provider that [enforces NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). The two StatefulSets request four 10 GiB persistent volumes in total. The error history claim needs a further 10 GiB with `ReadWriteMany` support. Set its `storageClassName` if the default class cannot provide shared storage. Adjust these requests for your workload before first use. The application and each gateway start with two replicas.
+Use a cluster with at least two schedulable workers, a default storage class and a network provider that [enforces NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/). The two StatefulSets request four 10 GiB persistent volumes in total. Adjust these requests for your workload before first use. The application and each gateway start with two replicas.
 
 Build the same two application images as above. Load them onto every eligible worker, or set `newName` and `newTag` in [kustomization.yaml](kubernetes/kustomization.yaml) to private registry references accessible to those workers. Review the rendered resources and target context before deployment.
 
@@ -141,4 +140,4 @@ bun deploy/route-test.mjs 10.20.0.11 http://10.20.0.11:8090 16 drain
 1. Keep the entry point running. During the 30-second transition, stop only the receiving backend with `docker compose --env-file deploy/cluster/.env -f deploy/cluster/compose.yaml stop backend` on that host, or drain the receiving Kubernetes pod. Confirm which collector received traffic before and after from the per-run counts. Restore the stopped backend with the same Compose command ending in `start backend` between runs.
 2. The probe keeps the original sockets open, sends 1 ms timings and reports differences between sent and observed counts by phase. The latest summary can take an extra refresh to appear across shards. The probe waits for a fresh cutoff at least ten seconds past the last send and checks all three windows. Record transition losses separately. UDP offers no delivery guarantee.
 3. In a separate drill, interrupt a collector without a graceful stop. Check for an incomplete window while surviving collectors keep updating. Restore the collector and confirm completed results from its previous run remain visible.
-4. Stop one storage shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**. Repeat independently for metrics and logs. Confirm that losing samples leaves the total count and last-seen time visible for each error group. Confirm the count persists when the collector restarts and the diagnostic points expire.
+4. Stop one storage shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**. Repeat independently for metrics and logs. Confirm that losing samples leaves the total count and last-seen time visible for each error group. Restart a collector and verify that `Snapshot.errors` still includes groups older than 24 hours.

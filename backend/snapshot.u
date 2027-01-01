@@ -9,12 +9,15 @@ rowCount row =
     [_,Json.Text n] -> Nat.fromTextOrFail n
     _ -> Exception.raiseGeneric "unexpected metrics result" ()
 
+metricRow : Json ->{Exception} (Json,Text,Nat)
+metricRow row =
+  metric = required "metric" (prop "metric" row)
+  (metric,valueOf "part" metric,rowCount row)
+
 mergeRow : Rollup -> Json ->{Exception} Rollup
 mergeRow state row =
   (Rollup timings coverage lost) = state
-  metric = required "metric" (prop "metric" row)
-  part = valueOf "part" metric
-  count = rowCount row
+  (metric,part,count) = metricRow row
   update key old = Some (Map.insert key count (Optional.getOrElse Map.empty old))
   if part == "lost" then Rollup timings coverage (lost || (count > 0))
   else if (part == "closed") || (part == "edge") || (part == "status") then
@@ -50,9 +53,30 @@ timingBytes = cases
     (count,us) = percentile bins
     blob 2 (pack [string 1 svc, string 2 operation, string 3 (Nat.toText count), uint 4 us])
 
-errorBytes : Samples -> ((Text,Text),ErrorTotal) -> Bytes
+-- VictoriaMetrics aggregates each series across all collectors. A partial
+-- response can contain only some of a group's count, first and last values.
+errorGroups : (Boolean,[Json]) ->{Exception} ([((Text,Text),Map Text Nat)],Boolean)
+errorGroups result =
+  (partial,rows) = result
+  add state row =
+    (groups,gap) = state
+    (metric,part,count) = metricRow row
+    if part == "lost" then (groups,gap || (count > 0))
+    else
+      id = (valueOf "svc" metric,valueOf "key" metric)
+      update old = Some (Map.insert part count (Optional.getOrElse Map.empty old))
+      (Map.alter update id groups,gap)
+  (groups,gap) = List.foldLeft add (Map.empty,partial) rows
+  entries = Map.toList groups
+  incomplete = cases (_,parts) -> Map.size parts != 3
+  (entries,gap || List.any incomplete entries)
+
+errorBytes : Samples -> ((Text,Text),Map Text Nat) -> Bytes
 errorBytes samples = cases
-  ((svc,key),ErrorTotal count first last) ->
+  ((svc,key),parts) ->
+    count = lookupCount "errors" parts
+    first = lookupCount "first" parts
+    last = lookupCount "last" parts
     (Samples items _) = samples
     (ts,Incident kind message frames) = Optional.getOrElse (0,Incident "" "" []) (Map.lookup (svc,key) items)
     fields = pack [string 1 svc,string 2 key,string 3 (Nat.toText count),uint 4 first,uint 5 last,string 6 kind,string 7 message,pack (List.map (string 8) frames),uint 9 ts]
@@ -73,20 +97,18 @@ snapshotBytes = cases
   Snapshot cutoff windows stale missing errors gap ->
     pack [uint 1 cutoff, windows, flag 3 stale, flag 4 missing, errors, flag 6 gap]
 
-refresh : Stores -> Text -> Nat ->{IO, Exception, Threads} Snapshot
-refresh stores directory cutoff =
+refresh : Stores -> Nat ->{IO, Exception, Threads} Snapshot
+refresh stores cutoff =
   short = Threads.fork do loadWindow stores cutoff 300
   hour = Threads.fork do loadWindow stores cutoff 3600
   day = Threads.fork do loadWindow stores cutoff 86400
   logs = Threads.fork do Exception.catch do fetchSamples stores cutoff
-  imported = importHistory stores directory cutoff
-  (ErrorTotals groups gap) = mergeTotals imported (loadHistory directory cutoff)
+  (entries,gap) = errorGroups (fetchMetrics stores cutoff errorQuery)
   samples = match !logs with
     Right value -> value
     Left _ -> Samples Map.empty true
   (Samples items logsPartial) = samples
-  entries = Map.toList groups
   -- An expired log example is normal for a historical group.
-  noSample = cases (k,ErrorTotal _ _ last) -> (last + 90000 >= cutoff) && not (Map.contains k items)
+  noSample = cases (k,parts) -> (lookupCount "last" parts + 90000 >= cutoff) && not (Map.contains k items)
   errors = pack (List.map (errorBytes samples) entries)
   Snapshot cutoff (pack [!short,!hour,!day]) false (logsPartial || List.any noSample entries) errors gap

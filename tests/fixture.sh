@@ -34,13 +34,13 @@ ready() {
   return 1
 }
 
-# Use disposable services. Never affect the developer’s 24-hour dashboard.
-export BIND_ADDR=127.0.0.1 ERROR_HISTORY_DIR="$dir/errors"
+# Use disposable services. Never affect the developer’s dashboard.
+export BIND_ADDR=127.0.0.1
 export VM_WRITE_URL=http://127.0.0.1:$metrics/api/v1/import/prometheus VM_QUERY_URL=http://127.0.0.1:$metrics/api/v1/query
 export VL_WRITE_URL=http://127.0.0.1:$logs/insert/jsonline VL_QUERY_URL=http://127.0.0.1:$logs/select/logsql/query
 start_metrics() {
   "$vm_exe" -storageDataPath="$dir/metrics" -httpListenAddr="127.0.0.1:$metrics" \
-    -retentionPeriod=25h -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m >"$dir/vm.log" 2>&1 &
+    -retentionPeriod=1y -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m >"$dir/vm.log" 2>&1 &
   vm=$!
   ready "$vm" "$metrics" health
 }

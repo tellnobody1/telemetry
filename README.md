@@ -138,15 +138,13 @@ The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds bel
 
 The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
 
-**Errors.** `Snapshot.errors` contains one row per service and group ID, newest last-seen time first. The count includes every recorded occurrence through the snapshot cutoff. Totals, first seen and last seen have no expiration. Expand a row to see its first occurrence and the latest available example. `Window` contains latency data only.
+**Errors.** `Snapshot.errors` contains one row per service and group ID, sorted by last seen, newest first. VictoriaMetrics sums the counts and takes the earliest and latest occurrence across all collectors for the year ending at the snapshot cutoff. Older occurrences drop out of the total. A group disappears after a year without errors. Latency queries still cover only 5 minutes, 1 hour and 24 hours.
 
-Each collector writes compact summaries to `ERROR_HISTORY_DIR` when it closes an interval. It replaces its own file atomically and starts another when the segment fills. Readers combine the counts and earliest and latest timestamps across runs. The directory must persist across restarts and be shared by collectors reporting to the same dashboard. Back it up and monitor free space. See the [upgrade instructions](deploy/README.md#error-history) before switching an existing installation.
+Expand a row to see its first occurrence in that year and the latest available example. An example contains the exception type, the sender’s redacted message, up to three frames and a sample time. VictoriaLogs keeps examples for 25 hours. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest retained example per group. Counts and timestamps stay visible when examples expire or logs are unavailable.
 
-VictoriaMetrics retains diagnostic copies of interval counts and timestamps. Only VictoriaLogs stores exception text. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest retained example per group. Counts and timestamps stay visible when examples expire or logs are unavailable.
+**Cost.** Each interval holds at most 8,192 distinct timing bins and error groups combined. At capacity, new keys are dropped and a coverage warning is recorded. A saturated pending sample map flushes at 8,192 groups. Stable names keep the number of stored points tied to occupied ranges and intervals. Continually inventing names increases cost. VictoriaMetrics stores a year of all metrics, including timing bins and collector health. Size the metrics volume for that full period. Each snapshot queries a year of error summaries and at most a day of timing bins.
 
-**Cost.** Each interval holds at most 8,192 distinct timing bins and error groups combined. At capacity, new keys are dropped and a coverage warning is recorded. A saturated pending sample map flushes at 8,192 groups. Stable names keep the number of stored points tied to occupied ranges and intervals. Continually inventing names increases cost. VictoriaMetrics and VictoriaLogs retain 25 hours. The separate error history grows with distinct groups and collector runs. Each refresh reads this history and sends every group. Physical reclamation happens later during cleanup. Queries select only the relevant metric series and time range or sample stream. A cold daily query can still read 8,640 points per series.
-
-**Failure handling.** Each process gets a fresh run ID. Arrival, idle intervals, successful writes and graceful exits let readers reconstruct membership from shared storage. Missing contributions mark the affected windows as incomplete until the gap is filled or expires. A process lost before its first announcement cannot be detected. A crash can lose the open interval. Database writes have a timeout and no durable retry queue. Failed history writes retry on the next interval with a bounded in-memory buffer. A crash can lose pending writes. The service keeps completed summaries and continues reading other collectors. A metrics outage marks the prior snapshot stale. A logs outage marks examples unavailable. Full storage replication is outside this release.
+**Failure handling.** Each process gets a fresh run ID. Arrival, idle intervals, successful writes and graceful exits let readers reconstruct membership from shared storage. Missing contributions mark the affected windows as incomplete until the gap is filled or expires. A process lost before its first announcement cannot be detected. A crash can lose the open interval. Database writes have a timeout and no durable retry queue. The service keeps completed summaries and continues reading other collectors. A metrics outage marks the prior snapshot stale. A logs outage marks examples unavailable. Full storage replication is outside this release.
 
 ## Configuration
 
@@ -159,13 +157,12 @@ VictoriaMetrics retains diagnostic copies of interval counts and timestamps. Onl
 | `HTTP_PORT` | `8080` |
 | `TELEMETRY_PROXY_TOKEN` | Empty. If set, the proxy must supply this value in `X-Telemetry-Proxy-Token` for all requests except `GET /ready`. |
 | `COLLECTOR_ID` | `local`, with a random suffix per run |
-| `ERROR_HISTORY_DIR` | `.build/errors` (dedicate a separate directory to each independent installation) |
 | `VM_WRITE_URL` | `http://127.0.0.1:8428/api/v1/import/prometheus` |
 | `VM_QUERY_URL` | `http://127.0.0.1:8428/api/v1/query` |
 | `VL_WRITE_URL` | `http://127.0.0.1:9428/insert/jsonline` |
 | `VL_QUERY_URL` | `http://127.0.0.1:9428/select/logsql/query` |
 
-Use complete endpoint URLs without query strings. Set `-retentionPeriod=25h` on both databases. Use `-dedup.minScrapeInterval=1ms` for the immutable metrics points and the short query latency offset in the supplied configurations. Distinct collectors have distinct labels. A replay of the same summary uses identical labels and millisecond timestamps. The numeric write format is Prometheus text with discrete scale-4 bins, which permits this explicit replay policy. The publisher and browser protocols both use Protobuf.
+Use complete endpoint URLs without query strings. Set `-retentionPeriod=1y` on VictoriaMetrics and `-retentionPeriod=25h` on VictoriaLogs. Restart existing local stores with `make stop` followed by `make dev` for the new flags to take effect. Use `-dedup.minScrapeInterval=1ms` for the immutable metrics points and the short query latency offset in the supplied configurations. Distinct collectors have distinct labels. A replay of the same summary uses identical labels and millisecond timestamps. The numeric write format is Prometheus text with discrete scale-4 bins, which permits this explicit replay policy. The publisher and browser protocols both use Protobuf.
 
 ## Adding a server stream
 
@@ -177,13 +174,13 @@ Run `make web` to regenerate the PureScript methods. Call `Connect.Client.server
 
 | Command | Evidence |
 | --- | --- |
-| `make test` | Connect framing, Unison decoder, cumulative error history, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test` | Connect framing, Unison decoder, error aggregation and partial results, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
 | `make test-go`, `make test-python` | Loopback UDP reports checked against the schema with protoc, limits, redaction and shutdown |
 | `make test-browser` | HTTP relay format, duration conversion, privacy, concurrency and failed requests |
-| `make integration` | Disposable native databases and collectors on loopback, chronological windows, migration of pre-existing errors, late and repeated writes, restart with empty databases, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
+| `make integration` | Disposable native databases and collectors on loopback, latency windows, one-year error totals, late and repeated writes, restart with an empty log store, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
 | `make demo` | End-to-end UDP and browser check on a running development server |
-| `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Benchmark errors remain in the history. Use a disposable development instance. |
+| `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Benchmark metrics remain for a year. Use a disposable development instance. |
 | `make check-deploy` | Offline rendering of both Compose configurations and Kubernetes resources with Docker Compose and kubectl |
 
-`GET /ready` checks local readiness. The dashboard reports actual data coverage separately. See [the deployment checks](deploy/README.md) for testing a fixed UDP socket through a routing change. For a capacity assessment, run representative workloads over at least a full retention period and include background compaction. A short benchmark cannot establish a throughput limit or steady disk usage.
+`GET /ready` checks local readiness. The dashboard reports actual data coverage separately. See [the deployment checks](deploy/README.md) for testing a fixed UDP socket through a routing change. For a capacity assessment, measure representative disk growth including background compaction and project it over each store’s retention period. A short benchmark cannot establish a throughput limit or steady disk usage.

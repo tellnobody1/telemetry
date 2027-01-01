@@ -13,8 +13,6 @@ WORKDIR /app
 COPY --from=runtime /unison/unisonrt .build/ucm/unison/unisonrt
 RUN .build/ucm/unison/unisonrt --version
 COPY scripts/run.sh scripts/run.sh
-RUN install -d -o 1000 -g 1000 /data/errors
-ENV ERROR_HISTORY_DIR=/data/errors
 USER 1000:1000
 ENV BIND_ADDR=0.0.0.0
 EXPOSE 8125/udp 8080

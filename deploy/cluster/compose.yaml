@@ -12,12 +12,6 @@ services:
     ports:
       - "${NODE_IP:?private host IP required}:18125:8125/udp"
       - "${NODE_IP}:18080:8080"
-    volumes:
-      - type: bind
-        source: ${ERROR_HISTORY_DIR:?shared error history directory required}
-        target: /data/errors
-        bind:
-          create_host_path: false
     depends_on: [vminsert, vmselect, vlrouter]
     stop_grace_period: 30s
     restart: unless-stopped
@@ -66,7 +60,7 @@ services:
   vmstorage:
     profiles: [storage]
     image: victoriametrics/vmstorage:v1.159.0-cluster
-    command: [-storageDataPath=/data, -retentionPeriod=25h, -dedup.minScrapeInterval=1ms]
+    command: [-storageDataPath=/data, -retentionPeriod=1y, -dedup.minScrapeInterval=1ms]
     ports:
       - "${NODE_IP}:8400:8400"
       - "${NODE_IP}:8401:8401"
