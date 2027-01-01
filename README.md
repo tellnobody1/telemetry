@@ -1,6 +1,6 @@
 # Telemetry
 
-See the most recent errors first and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A PureScript collector running on Bun receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
+Check current gauge values, see the most recent errors and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A PureScript collector running on Bun receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
 
 ## Run locally
 
@@ -10,7 +10,7 @@ Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Ba
 make dev
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make demo` to send eight timing reports and three instances of one error. Watch for `demo.checkout` after the current interval closes. Allow about 7–17 seconds for the interval to close and the data to become visible, plus query and network time. Delayed database writes may take another refresh.
+Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make demo` to send eight timing reports, one gauge and three instances of one error. Watch for `demo.checkout` after the current interval closes. Allow about 7–17 seconds for the interval to close and the data to become visible, plus query and network time. Delayed database writes may take another refresh.
 
 Press Ctrl-C to flush the foreground collector, then run `make stop` to stop both databases. Alternatively, `make start` runs the whole stack in the background on the default loopback ports. Use `make status` to check it and `make stop` to drain the background collector and stop both databases. Their data stays under `.build/stores/data/` for the next run.
 
@@ -25,8 +25,9 @@ printf '%s\n' 'service: "checkout" timing { operation: "pay" duration_us: 200000
   protoc --encode=telemetry.v1.Report proto/telemetry.proto > /dev/udp/127.0.0.1/8125
 ```
 
-- Limit the entire datagram to 1,200 bytes and check the private path MTU. Send exactly one timing or failure. Supply all singular fields, including an explicit zero duration or empty exception message.
-- Service, operation and group identifiers contain 1–96 ASCII letters, digits or characters from `-./:_`. Use stable operation names, never request IDs or dynamic URLs. Durations are unsigned 32-bit microseconds.
+- Limit the entire datagram to 1,200 bytes and check the private path MTU. Send exactly one timing, gauge or failure. Supply all singular fields, including an explicit zero duration, zero gauge value or empty exception message.
+- Service, operation, gauge and group identifiers contain 1–96 ASCII letters, digits or characters from `-./:_`. Use stable names, never request IDs or dynamic URLs. Durations are unsigned 32-bit microseconds.
+- A gauge carries an absolute integer from 0 to 4,294,967,295. For example, send `gauge { name: "workers.active" value: 3 }` with your service name. The clients drop values outside that range. Call `gauge("workers.active", 3)` in Java, Python or TypeScript and `Gauge("workers.active", 3)` in Go. Send periodically even when the value stays unchanged.
 - An explicit error name such as `payment.timeout` is the group ID. Otherwise the publisher should derive a stable ID from the exception type and first application function. Normalize to the permitted alphabet and fit the limit. Exclude messages, request IDs and line numbers. The collector groups by service and ID.
 - Include the exception type, message and up to three application frames. Redact sensitive text **before** sending. Shorten the sample if necessary while keeping the identifier stable. The server rejects invalid UTF-8, multiple payloads, malformed lengths, oversized packets and excessive frames. Unknown varint, fixed-width and length-delimited fields are skipped.
 
@@ -120,13 +121,13 @@ try {
 }
 ```
 
-The client accepts elapsed milliseconds and sends a same-origin POST with an empty body and one `X-Telemetry-Report` header. Its value is `timing <operation> <duration_us>` or `failure <group> <type>`, with single spaces between fields. All names follow the label rules above. Requests omit the referrer, reject redirects and time out after five seconds. At four concurrent requests, new reports are dropped.
+The client accepts elapsed milliseconds and sends a same-origin POST with an empty body and one `X-Telemetry-Report` header. Its value is `timing <operation> <duration_us>`, `gauge <name> <value>` or `failure <group> <type>`, with single spaces between fields. All names follow the label rules above. Requests omit the referrer, reject redirects and time out after five seconds. At four concurrent requests, new reports are dropped.
 
-Authenticate the relay like the rest of the application. Allow only known names and unsigned 32-bit microsecond values. Set the service on the server, use a UDP client to send one report and respond with HTTP 204. For example, the Java client accepts `timing(operation, micros * 1000L)` and `failure(group, exceptionType)`. Keep the collector private and never forward arbitrary browser text.
+Authenticate the relay like the rest of the application. Allow only known names and unsigned 32-bit durations or gauge values. Set the service on the server, use a UDP client to send one report and respond with HTTP 204. For example, the Java client accepts `timing(operation, micros * 1000L)`, `gauge(name, value)` and `failure(group, exceptionType)`. Keep the collector private and never forward arbitrary browser text.
 
 ## How the numbers work
 
-Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. VictoriaMetrics stores the interval end for its right-inclusive queries. All three latency windows share the same cutoff. Error rows show the current state in Redis at refresh time. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
+Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. VictoriaMetrics stores the interval end for timing bins and collector health. All three latency windows and gauges share the same cutoff. Error rows show the current state in Redis at refresh time. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
 
 The dashboard opens one `WatchSnapshots` server stream (`application/connect+proto`). It receives the current snapshot when available and another on every refresh, including idle intervals and stale results. Slow readers skip intermediate snapshots. On disconnection or 30 seconds of silence the browser marks retained data stale and reconnects automatically. Retries back off from one to ten seconds. The unary `GetSnapshot` RPC (`application/proto`) remains available for one-off reads. Both methods use the same cache and [Protobuf contract](proto/telemetry.proto).
 
@@ -140,11 +141,15 @@ The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** 
 
 The p99 table starts in alphabetical order by operation, then service. Click a time window to show the highest p99 first, using the unrounded values. Ties keep alphabetical order and missing values come last. Click **Operation** to restore the default order. Clicking the active column again leaves the order unchanged. The selected sort stays active across filters and live updates.
 
+**Gauges.** Each collector keeps the last reading per service and name in each interval. VictoriaMetrics stores that reading at the end of its receive second so that right-inclusive queries respect the cutoff. The dashboard shows the latest reading across collectors. Equal-second ties across collectors use stable run order. Use one publisher per service and gauge name. A zero replaces the previous value. The dashboard marks readings older than 60 seconds at the cutoff stale and removes them after five minutes without updates.
+
+The dropdown next to **Gauges** defaults to **All**. Select **> 0** to hide zero readings. This filter stays active across live updates and works independently of the latency filter.
+
 **Errors.** Redis keeps one hash per service and error group. Its count starts at the first occurrence and keeps growing while the group is active. Every new last-seen timestamp moves expiry to 31 days after that occurrence. After 31 days of inactivity Redis deletes the group. The next occurrence starts a new count. Expanding a row shows the first occurrence and the latest redacted exception type, message and up to three frames.
 
 Every ten seconds each collector sends a count and timestamps for each group it saw. The [Redis update](backend/record.lua) adds counts atomically across collectors. It keeps the earliest timestamp and only replaces the example when last seen advances. Each collector writes in order and gets a unique run ID. Redis remembers the newest interval per run on the group to ignore duplicate writes. These fields also expire after 31 days. The dashboard sorts `Snapshot.errors` by last seen, newest first.
 
-**Cost.** Each interval holds at most 8,192 timing bins and error groups combined. At capacity, the collector drops new keys and marks the affected data incomplete. Keep names stable. Each backend refreshes its shared snapshot every ten seconds, even with no connected dashboard. It reads up to a day of timing bins and scans the current error keys in batches. Redis stores the latest state per group with no event history to aggregate.
+**Cost.** Each interval holds at most 8,192 timing bins, gauges and error groups combined. At capacity, the collector drops new keys and marks the affected data incomplete. Keep names stable. Each backend refreshes its shared snapshot every ten seconds, even with no connected dashboard. It reads five minutes of gauges and up to a day of timing bins and scans the current error keys in batches. Redis stores the latest state per group with no event history to aggregate.
 
 **Failure handling.** Arrival, idle intervals, successful writes and graceful exits let readers reconstruct timing coverage. A crash can lose the open interval. Writes have a timeout and no durable retry queue. During a Redis outage the dashboard marks errors unavailable and continues refreshing latency. After losing error writes, a running collector publishes a 31-day coverage warning when Redis recovers. If it stops first, that warning can be lost. A metrics outage marks the previous snapshot stale.
 

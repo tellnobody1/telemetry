@@ -70,7 +70,7 @@ publish { run, labels, stores } start stopping pending batch = do
       Metrics.writeMetrics stores.write (Metrics.renderInterval labels end batch)
       Metrics.writeMetrics stores.write (emit "presence" "" status <> emit "closed" "" 1.0)
     errors = Redis.writeErrors stores.redis run start batch.groups (pending || batch.lostErrors > 0.0)
-    dropped = batch.lost + batch.lostErrors
+    dropped = batch.lost + batch.lostErrors + batch.lostGauges
     result timings groups = { timings, groups }
   { timings, groups } <- sequential $ result <$> parallel (attempt metrics) <*> parallel (attempt errors)
   liftEffect do

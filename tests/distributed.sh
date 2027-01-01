@@ -38,11 +38,14 @@ expect_snapshot() {
          $1 == "service:" {ours=($2 == svc)}
          ours && $1 == "group_id:" && $2 == "timeout" {errors++}
          ours && $1 == "operation:" && $2 == "publish" {operations[w]++}
+         ours && $1 == "name:" && $2 == "workers.active" {gauges++}
+         ours && $1 == "value:" && $2 == 0 {empty++}
+         $1 == "gauges_incomplete:" && ($2 == "true") == gap {coverage++}
          ours && $1 == "count:" && $2 == count {rows[w]++}
          ours && $1 == "p99_us:" && $2 >= p99*.95 && $2 <= p99*1.05 {timing[w]++}
          $1 == "incomplete:" && $2 == "true" {incomplete[w]=1}
          function ok(s) {return operations[s]==1 && rows[s]==1 && timing[s]==1 && incomplete[s]+0==gap}
-         END {exit !(!bad && errors==1 && rows[0]==1 && ok(300) && ok(3600) && ok(86400))}
+         END {exit !(!bad && gauges==1 && empty==1 && coverage==1 && errors==1 && rows[0]==1 && ok(300) && ok(3600) && ok(86400))}
        ' "$dir/snapshot"; then
       echo "$1 returned $2 errors and timings, p99 near $3 us, incomplete=$4"
       return
@@ -53,7 +56,9 @@ expect_snapshot() {
 }
 
 exec 3>"/dev/udp/127.0.0.1/$a" 4>"/dev/udp/127.0.0.1/$b"
+report 'gauge { name: "workers.active" value: 9 }' >&3
 send 3 60 fast
+report 'gauge { name: "workers.active" value: 0 }' >&4
 send 4 39 fast
 send 4 1 slow
 expect_snapshot "$a" 100 1000 0

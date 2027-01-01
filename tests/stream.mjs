@@ -74,6 +74,7 @@ try {
   try {
     for (const payload of [
       { case: "failure", value: failure },
+      { case: "gauge", value: { name: "workers.active", value: 7 } },
       { case: "timing", value: { operation: "charge", durationUs: 1000 } }
     ]) {
       assert(socket.send(toBinary(report, create(report, { service, payload })), Number(port), "127.0.0.1"))
@@ -83,9 +84,15 @@ try {
   }
 
   let fresh = await read()
-  while (!fresh.windows[0].timings.some(t => t.service === service)) fresh = await read()
+  while (!fresh.windows[0].timings.some(t => t.service === service) || !fresh.gauges.length) fresh = await read()
   assert(fresh.cutoffUnix > first.cutoffUnix)
   assert.equal(fresh.stale, false)
+  assert.equal(fresh.gauges.length, 1)
+  const [gauge] = fresh.gauges
+  assert.equal(gauge.service, service)
+  assert.equal(gauge.name, "workers.active")
+  assert.equal(gauge.value, 7)
+  assert(gauge.lastUnix >= first.cutoffUnix && gauge.lastUnix < fresh.cutoffUnix)
   const group = fresh.errors.find(error => error.service === service && error.groupId === failure.groupId)
   assert.equal(group?.count, "1")
   assert.equal(group.exceptionMessage, failure.exceptionMessage)

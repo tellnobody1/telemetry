@@ -16,6 +16,12 @@ export class Telemetry {
         void this.send(`timing ${operation} ${micros}`)
     }
 
+    /** Report the current value of an unsigned 32-bit gauge, including zero. */
+    gauge(name: string, value: number): void {
+        if (!label.test(name) || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) return
+        void this.send(`gauge ${name} ${value}`)
+    }
+
     /** Supply fixed labels only. Never pass exception text or stack traces. */
     failure(group: string, type: string): void {
         if (!label.test(group) || !label.test(type)) return

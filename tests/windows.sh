@@ -15,6 +15,7 @@ request() { curl -fsS --noproxy '*' --max-time 5 "$@"; }
   bucket 120 B 319 1
   # This row must age out of the five-minute view during the outage tests.
   echo "telemetry_bin{svc=\"fixture\",key=\"expires\",run=\"A\",bin=\"0\"} 1 $((t-260))000"
+  echo "telemetry_gauge{svc=\"fixture\",key=\"active\",run=\"A\"} 5 $((t-260))000"
 } | request "$VM_WRITE_URL" --data-binary @-
 for _ in 1 2; do
   bucket 1200 B 266 99 | request "$VM_WRITE_URL" --data-binary @-
@@ -76,9 +77,10 @@ check_view() {
         $1 == "seconds:" {w=$2}
         $1 == "operation:" {timing=1; edge=($2=="\"expires\""); if(edge) seen[w]++}
         $1 == "errors" {timing=0; edge=0; groups++}
+        $1 == "gauges" {gauges++}
         $1 == "first_unix:" {earliest=$2}
         $1 == "errors_incomplete:" {gap=$2}
-        $1 == "last_unix:" {latest=$2}
+        $1 == "last_unix:" && !gauges {latest=$2}
         edge && ($1 == "count:" || $1 == "p99_us:") {next}
         $1 == "count:" {gsub(/"/,"",$2); if(timing) n[w]=$2; else total=$2}
         $1 == "p99_us:" {p[w]=$2}
@@ -90,7 +92,7 @@ check_view() {
         function ok(w, count, p99) { return n[w]==count && p[w]>=p99*.95 && p[w]<=p99*1.05 }
         END {
           windows=ok(300,1,1000000) && ok(3600,100,100000) && ok(86400,10000,10000)
-          boundary=(seen[300]+0==(cutoff<expiry) && seen[3600]==1 && seen[86400]==1)
+          boundary=(seen[300]+0==(cutoff<expiry) && gauges+0==seen[300]+0 && seen[3600]==1 && seen[86400]==1)
           errors=(groups==1 && total==87 && earliest==first && latest==last && ts==last && samples==1 && frames==1)
           exit !(cutoff>after && windows && boundary && s==stale && m==incomplete && gap==incomplete && (missing=="true" ? groups==0 : errors))
         }' "$dir/snapshot"

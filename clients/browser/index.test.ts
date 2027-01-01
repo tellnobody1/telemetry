@@ -36,6 +36,18 @@ test("sends one header to the application relay without disclosing the page URL"
     }
 })
 
+test("reports only unsigned integer gauges, including zero", () => {
+    const reports: string[] = []
+    globalThis.fetch = (async (_, init) => {
+        reports.push(new Headers(init?.headers).get("X-Telemetry-Report")!)
+        return new Response(null, { status: 204 })
+    }) as typeof fetch
+    const client = new Telemetry("/metrics")
+    client.gauge("bad label", 1)
+    for (const value of [-1, 0.5, NaN, Infinity, 2 ** 32, 0, 0xffff_ffff]) client.gauge("active", value)
+    expect(reports).toEqual(["gauge active 0", "gauge active 4294967295"])
+})
+
 test("drops excess requests and recovers from a failed relay without retries", async () => {
     const pending = Promise.withResolvers<Response>()
     let count = 0

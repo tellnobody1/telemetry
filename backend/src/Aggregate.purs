@@ -43,13 +43,18 @@ type Occurrences = { count :: Number, first :: Number, last :: Number, sample ::
 type Interval =
   { bins :: Map { service :: String, operation :: String, bin :: Int } Number
   , groups :: Map { service :: String, groupId :: String } Occurrences
+  , gauges :: Map { service :: String, name :: String } { value :: Number, lastUnix :: Number }
   , lost :: Number
   , lostErrors :: Number
+  , lostGauges :: Number
   , malformed :: Number
   }
 
 emptyInterval :: Interval
-emptyInterval = { bins: Map.empty, groups: Map.empty, lost: 0.0, lostErrors: 0.0, malformed: 0.0 }
+emptyInterval =
+  { bins: Map.empty, groups: Map.empty, gauges: Map.empty
+  , lost: 0.0, lostErrors: 0.0, lostGauges: 0.0, malformed: 0.0
+  }
 
 -- Saturation only drops new keys. Each store has its own coverage warning.
 accept :: Number -> Maybe Report -> Interval -> Interval
@@ -68,8 +73,13 @@ accept now (Just { service, payload }) batch = case payload of
     in if full && not (Map.member key batch.groups)
       then batch { lostErrors = batch.lostErrors + 1.0 }
       else batch { groups = Map.alter add key batch.groups }
+  ReportGauge { name, value } ->
+    let key = { service, name }
+    in if full && not (Map.member key batch.gauges)
+      then batch { lostGauges = batch.lostGauges + 1.0 }
+      else batch { gauges = Map.insert key { value, lastUnix: now } batch.gauges }
   where
-  full = Map.size batch.bins + Map.size batch.groups >= 8192
+  full = Map.size batch.bins + Map.size batch.groups + Map.size batch.gauges >= 8192
 
 -- Receive synchronously while the single ordered writer awaits the stores.
 type Buffer = { edge :: Number, pending :: Map Number Interval }

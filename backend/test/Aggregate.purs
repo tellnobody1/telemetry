@@ -31,6 +31,7 @@ verify = do
       { groupId: "read.timeout", exceptionType: "Timeout", exceptionMessage, frames: [ "pay", "调用", "attempt" ] }
     failure service message = Just { service, payload: ReportFailure (sample message) }
     timing operation = Just { service: "api", payload: ReportTiming { operation, durationUs: 0.0 } }
+    gauge name value = Just { service: "api", payload: ReportGauge { name, value } }
     group = { service: "api", groupId: "read.timeout" }
     first = failure "api" "first"
     latest = failure "api" "latest"
@@ -53,12 +54,17 @@ verify = do
   check (Map.size other.groups == 2 && Map.lookup group other.groups == expected) "Error group or service isolation"
   check (renderInterval "run" 70.0 two == "") "Errors leaked into timing metrics"
 
-  -- A group and 8,191 timing bins share the same capacity.
+  -- A group, a gauge and 8,190 timing bins share the same capacity.
   let
-    full = foldl (\acc i -> accept 60.0 (timing (show i)) acc) one (Array.range 1 8191)
-    dropped = accept 64.0 (failure "new" "ignored") (accept 64.0 (timing "extra") full)
+    full = foldl (\acc i -> accept 60.0 (timing (show i)) acc) (accept 60.0 (gauge "active" 9.0) one) (Array.range 1 8190)
+    over = accept 64.0 (gauge "extra" 1.0) full
+    dropped = accept 64.0 (failure "new" "ignored") (accept 64.0 (timing "extra") over)
     updated = accept 65.0 latest (accept 65.0 (timing "1") (accept 65.0 Nothing dropped))
-  check (Map.size updated.bins == 8191 && Map.size updated.groups == 1) "Shared capacity exceeded"
+    drained = accept 66.0 (gauge "active" 0.0) updated
+  check (Map.size updated.bins == 8190 && Map.size updated.groups == 1) "Shared capacity exceeded"
+  check (drained.lostGauges == 1.0 &&
+    drained.gauges == Map.singleton { service: "api", name: "active" } { value: 0.0, lastUnix: 66.0 })
+    "Existing gauge failed to replace its previous reading at capacity"
   check (updated.lost == 1.0 && updated.lostErrors == 1.0 && updated.malformed == 1.0) "Incorrect drop counters"
   check (Map.lookup group updated.groups == expected
     && Map.lookup { service: "api", operation: "1", bin: 0 } updated.bins == Just 2.0)

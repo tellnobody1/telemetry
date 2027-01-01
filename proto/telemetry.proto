@@ -7,12 +7,19 @@ message Report {
   oneof payload {
     Timing timing = 2;
     Failure failure = 3;
+    Gauge gauge = 4;
   }
 }
 
 message Timing {
   string operation = 1;
   uint32 duration_us = 2;
+}
+
+// An absolute, nonnegative reading. Zero is a valid observation.
+message Gauge {
+  string name = 1;
+  uint32 value = 2;
 }
 
 message Failure {
@@ -32,6 +39,16 @@ message Snapshot {
   // Cumulative through the cutoff, one per (service, group_id).
   repeated ErrorGroup errors = 5;
   bool errors_incomplete = 6;
+  // Most recent reading in the last five minutes per (service, name).
+  repeated GaugeReading gauges = 7;
+  bool gauges_incomplete = 8;
+}
+
+message GaugeReading {
+  string service = 1;
+  string name = 2;
+  uint32 value = 3;
+  uint32 last_unix = 4;
 }
 
 message Window {

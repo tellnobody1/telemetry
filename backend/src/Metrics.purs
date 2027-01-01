@@ -8,7 +8,7 @@ import Control.Alternative (guard)
 import Data.Argonaut.Decode (JsonDecodeError, fromJsonString)
 import Data.Either (Either, hush)
 import Data.Foldable (foldM)
-import Data.FoldableWithIndex (foldMapWithIndex)
+import Data.FoldableWithIndex (foldMapWithIndex, foldlWithIndex)
 import Data.Int as Int
 import Data.Map (Map)
 import Data.Map as Map
@@ -21,7 +21,7 @@ import Effect.Aff (Aff, error, throwError)
 import Effect.Class (liftEffect)
 import Foreign.Object (Object)
 import Foreign.Object as Object
-import Wire (Window)
+import Wire (GaugeReading, Window)
 
 foreign import form :: { query :: String, time :: String } -> String
 
@@ -44,11 +44,15 @@ point source timestamp metric labels count =
 
 renderInterval :: String -> Number -> Interval -> String
 renderInterval source end interval =
-  foldMapWithIndex timing interval.bins <> counter "lost" interval.lost <> counter "invalid" interval.malformed
+  foldMapWithIndex timing interval.bins <> foldMapWithIndex gauge interval.gauges
+    <> counter "lost" interval.lost <> counter "gauge_lost" interval.lostGauges <> counter "invalid" interval.malformed
   where
   emit = point source end
-  timing { service, operation, bin } = emit "bin"
-    (",svc=\"" <> service <> "\",key=\"" <> operation <> "\",bin=\"" <> show bin <> "\"")
+  labels service key = ",svc=\"" <> service <> "\",key=\"" <> key <> "\""
+  timing { service, operation, bin } = emit "bin" (labels service operation <> ",bin=\"" <> show bin <> "\"")
+  -- One point per interval. Use the right edge of its receive second to
+  -- preserve ordering across runs and the same half-open cutoff as timings.
+  gauge { service, name } { value, lastUnix } = point source (lastUnix + 1.0) "gauge" (labels service name) value
   counter name count = if count > 0.0 then emit name "" count else ""
 
 writeMetrics :: String -> String -> Aff Unit
@@ -56,13 +60,18 @@ writeMetrics url body = unless (body == "") $ void (post url "text/plain; charse
 
 -- The presence range includes the preceding edge to detect a missing first interval.
 metricsQuery :: Number -> String
-metricsQuery seconds = joinWith " or "
+metricsQuery seconds = joinWith " or " $
   [ tag "bin" ("sum by(svc,key,bin)(sum_over_time(telemetry_bin" <> window <> "))")
   , tag "lost" ("sum(sum_over_time(telemetry_lost" <> window <> "))")
   , tag "closed" ("count_over_time(telemetry_closed" <> window <> ")")
   , tag "status" ("max_over_time(" <> presence <> ")")
   , tag "edge" ("tlast_over_time(" <> presence <> ")")
-  ]
+  ] <> if seconds == 300.0 then
+    [ tag "gauge" "last_over_time(telemetry_gauge[300s])"
+    , tag "seen" "tlast_over_time(telemetry_gauge[300s])"
+    , tag "gauge_lost" "sum(sum_over_time(telemetry_gauge_lost[300s]))"
+    ]
+  else []
   where
   window = "[" <> toString seconds <> "s]"
   presence = "telemetry_presence[" <> toString (seconds + 10.0) <> "s]"
@@ -72,10 +81,14 @@ type MetricRow = { metric :: Object String, value :: Tuple Number String }
 type Result = { isPartial :: Maybe Boolean, "data" :: { result :: Array MetricRow } }
 type Markers = { closed :: Number, edge :: Number, status :: Number }
 type Runs = Map (Tuple String Number) Markers
+type GaugeSeries = Map { service :: String, name :: String, run :: String }
+  { value :: Maybe Number, lastUnix :: Maybe Number }
 type Rollup =
   { timings :: Map (Tuple String String) (Map Int Number)
   , runs :: Runs
   , lost :: Boolean
+  , gauges :: GaugeSeries
+  , lostGauges :: Boolean
   }
 
 -- Reject malformed values instead of including a numeric prefix in the rollup.
@@ -91,6 +104,11 @@ mergeRow rollup { metric, value: Tuple _ value } = do
   part <- label "part"
   case part of
     "lost" -> pure rollup { lost = rollup.lost || count > 0.0 }
+    "gauge_lost" -> pure rollup { lostGauges = rollup.lostGauges || count > 0.0 }
+    "gauge" -> do
+      guard (count <= 4294967295.0)
+      gauge (_ { value = Just count })
+    "seen" -> gauge (_ { lastUnix = Just (count - 1.0) })
     "closed" -> mark (_ { closed = count })
     "edge" -> mark (_ { edge = count })
     "status" -> mark (_ { status = count })
@@ -103,6 +121,12 @@ mergeRow rollup { metric, value: Tuple _ value } = do
     _ -> Nothing
   where
   label key = Object.lookup key metric
+  gauge update = do
+    service <- label "svc"
+    name <- label "key"
+    run <- label "run"
+    let merge = Just <<< update <<< fromMaybe { value: Nothing, lastUnix: Nothing }
+    pure rollup { gauges = Map.alter merge { service, name, run } rollup.gauges }
   mark update = do
     run <- label "run"
     born <- label "born" >>= natural
@@ -121,18 +145,39 @@ coverageGap cutoff seconds runs = not (Map.any active runs) || Map.anyWithKey mi
       start = max (cutoff - seconds) born
     in markers.edge == 0.0 || markers.closed /= (end - start) / 10.0
 
-decodeWindow :: Number -> Number -> String -> Maybe Window
+-- Join each run's reading to its own timestamp before selecting the newest.
+-- Map traversal gives equal-second ties a stable run order.
+latestGauges :: Number -> GaugeSeries -> { readings :: Map (Tuple String String) GaugeReading, gap :: Boolean }
+latestGauges cutoff = foldlWithIndex collect { readings: Map.empty, gap: false }
+  where
+  collect { service, name } acc { value: Just value, lastUnix: Just lastUnix }
+    | lastUnix >= cutoff - 300.0 && lastUnix < cutoff =
+        let
+          newest a b = if a.lastUnix > b.lastUnix then a else b
+          reading = { service, name, value, lastUnix }
+        in acc { readings = Map.insertWith newest (Tuple service name) reading acc.readings }
+  collect _ acc _ = acc { gap = true }
+
+type Summary = { window :: Window, gauges :: Array GaugeReading, gaugesIncomplete :: Boolean }
+
+decodeWindow :: Number -> Number -> String -> Maybe Summary
 decodeWindow cutoff seconds body = do
   result <- hush (fromJsonString body :: Either JsonDecodeError Result)
-  rollup <- foldM mergeRow { timings: Map.empty, runs: Map.empty, lost: false } result."data".result
+  rollup <- foldM mergeRow
+    { timings: Map.empty, runs: Map.empty, lost: false, gauges: Map.empty, lostGauges: false } result."data".result
   let
-    incomplete = fromMaybe false result.isPartial || rollup.lost || coverageGap cutoff seconds rollup.runs
+    partial = fromMaybe false result.isPartial || coverageGap cutoff seconds rollup.runs
+    { readings, gap } = latestGauges cutoff rollup.gauges
     timing (Tuple (Tuple service operation) bins) =
       let { count, p99Us } = percentile bins
       in { service, operation, count: toString count, p99Us }
-  pure { seconds, timings: map timing (Map.toUnfoldable rollup.timings), incomplete }
+    window = { seconds, timings: map timing (Map.toUnfoldable rollup.timings), incomplete: partial || rollup.lost }
+  pure
+    { window, gauges: map (\(Tuple _ reading) -> reading) (Map.toUnfoldable readings)
+    , gaugesIncomplete: seconds == 300.0 && (partial || rollup.lostGauges || gap)
+    }
 
-loadWindow :: String -> Number -> Number -> Aff Window
+loadWindow :: String -> Number -> Number -> Aff Summary
 loadWindow url cutoff seconds = do
   let body = form { query: metricsQuery seconds, time: toString cutoff }
   result <- post url "application/x-www-form-urlencoded" body

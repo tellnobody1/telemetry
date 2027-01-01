@@ -2,6 +2,7 @@ package telemetry.client;
 
 import com.google.protobuf.ByteString;
 import telemetry.v1.Failure;
+import telemetry.v1.Gauge;
 import telemetry.v1.Report;
 import telemetry.v1.Timing;
 
@@ -47,6 +48,13 @@ public final class Telemetry implements AutoCloseable {
         long micros = Math.min(elapsedNanos / 1000, 0xffff_ffffL);
         var timing = Timing.newBuilder().setOperation(operation).setDurationUs((int) micros);
         send(Report.newBuilder().setTiming(timing));
+    }
+
+    /** Report the current value of an unsigned 32-bit gauge, including zero. */
+    public void gauge(String name, long value) {
+        if (value < 0 || value > 0xffff_ffffL || !LABEL.matcher(name).matches()) return;
+        var gauge = Gauge.newBuilder().setName(name).setValue((int) value);
+        send(Report.newBuilder().setGauge(gauge));
     }
 
     /** Only the supplied group, exception type and up to three class/method/line frames are sent. */

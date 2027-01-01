@@ -93,6 +93,10 @@ body {
     width: 9.75rem;
   }
 
+  .gaugeFilter {
+    width: 5rem;
+  }
+
   .filters::picker(select) {
     margin-block: 4px;
     padding: 4px;
@@ -295,6 +299,10 @@ body {
   font-size: 0.85rem;
 }
 
+.gauges th, .gauges td {
+  padding-block: 7px;
+}
+
 .errors thead th:first-child {
   width: 45%;
 }
@@ -325,7 +333,7 @@ body {
 }
 
 @media (max-width: 760px) {
-  .table:not(.errors) table:has(th[scope="row"]) {
+  .table:not(.errors, .gauges) table:has(th[scope="row"]) {
     min-width: 560px;
   }
 
@@ -346,7 +354,7 @@ body {
 }
 
 @media (max-width: 560px) {
-  .errors th, .errors td {
+  :is(.errors, .gauges) :is(th, td) {
     box-sizing: border-box;
     font-size: 0.82rem;
     padding: 10px 6px;
@@ -360,7 +368,11 @@ body {
     width: 33%;
   }
 
-  .errors .meta {
+  .gauges thead th:first-child {
+    width: 62%;
+  }
+
+  :is(.errors, .gauges) .meta {
     font-size: 0.75rem;
   }
 }

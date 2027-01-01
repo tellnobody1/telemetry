@@ -6,7 +6,8 @@ Use trusted private networks. These examples provide no TLS or application authe
 
 ## Retention and upgrades
 
-- Set `-retentionPeriod=25h` on VictoriaMetrics or every `vmstorage` node for timing bins and collector health. Latency windows remain 5 minutes, 1 hour and 24 hours.
+- Set `-retentionPeriod=25h` on VictoriaMetrics or every `vmstorage` node for timing bins, gauges and collector health. Latency windows remain 5 minutes, 1 hour and 24 hours. The dashboard shows the latest reading per service and gauge from the last five minutes.
+- Upgrade collectors and the dashboard together before enabling gauge publishers. Earlier collectors cannot decode gauge reports. No store migration is needed for gauges.
 - Point all collectors at one dedicated Redis instance. For each service and error group, Redis keeps the total since the first occurrence, first and last seen, and the latest redacted example. Each new occurrence renews the group’s 31-day lifetime. After 31 days of inactivity the group expires. A later occurrence starts a fresh count.
 
 Redis uses a persistent volume at `/data` and an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) with `appendfsync everysec`. Keep the volume across restarts. A crash can lose roughly one second of Redis writes. Losing the volume loses the error history unless you restore a backup. Size memory for active groups and disk for the append-only file and rewrites. Collectors need no persistent volume.

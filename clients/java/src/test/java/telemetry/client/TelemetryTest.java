@@ -38,6 +38,16 @@ public final class TelemetryTest {
                 client.timing("read", Long.MAX_VALUE);
                 assert Integer.toUnsignedLong(receive(socket).getTiming().getDurationUs()) == 0xffff_ffffL;
 
+                client.gauge("invalid label", 1);
+                client.gauge("negative", -1);
+                client.gauge("overflow", 0x1_0000_0000L);
+                client.gauge("workers.active", 0);
+                var gauge = receive(socket).getGauge();
+                assert gauge.getName().equals("workers.active");
+                assert gauge.hasValue() && gauge.getValue() == 0;
+                client.gauge("workers.active", 0xffff_ffffL);
+                assert Integer.toUnsignedLong(receive(socket).getGauge().getValue()) == 0xffff_ffffL;
+
                 client.failure("invalid group", "Error");
                 client.failure("read", "sensitive detail");
                 client.failure("read", "TypeError");

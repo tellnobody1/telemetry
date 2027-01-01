@@ -57,6 +57,12 @@ class Telemetry:
         micros = min(elapsed_ns // 1000, 0xFFFFFFFF)
         self._submit(_block(2, _block(1, operation.encode()) + b"\x10" + _varint(micros)))
 
+    def gauge(self, name: str, value: int) -> None:
+        """Report the current value of an unsigned 32-bit gauge, including zero."""
+        if type(value) is not int or not 0 <= value <= 0xFFFFFFFF or not _LABEL.fullmatch(name):
+            return
+        self._submit(_block(4, _block(1, name.encode()) + b"\x10" + _varint(value)))
+
     @contextmanager
     def time(self, operation: str) -> Iterator[None]:
         """Record the elapsed time of successful and failed attempts."""

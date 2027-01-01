@@ -33,11 +33,11 @@ checkStream = do
     && Utf8.toString (Bytes.slice bytes 5 size) == "{\"error\":{\"code\":\"unavailable\"}}")
     (throw "Incorrect Connect end stream")
 
-verify :: Uint8Array -> Effect Unit
-verify fixture = do
-  Report.verify fixture
+verify :: Uint8Array -> Uint8Array -> Effect Unit
+verify fixture gauge = do
+  Report.verify fixture gauge
   Aggregate.verify
   Metrics.verify
   Redis.verify
   checkStream
-  log "Collector passed wire, histogram, coverage, Redis and Connect checks"
+  log "Collector passed wire, histogram, gauge, coverage, Redis and Connect checks"

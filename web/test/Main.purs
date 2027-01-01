@@ -33,7 +33,9 @@ verify fixture = do
     Just snapshot -> do
       let
         controls selected sort = { selected, select: const (pure unit), sort, setSort: const (pure unit) }
-        sorted selected sort = renderToStaticMarkup <<< view false (pure unit) (controls selected sort)
+        renderWith dark selected sort positiveOnly = renderToStaticMarkup <<<
+          view dark (pure unit) (controls selected sort) { positiveOnly, setPositiveOnly: const (pure unit) }
+        sorted selected sort = renderWith false selected sort false
         filtered selected = sorted selected ByOperation
         render = filtered All
         current = received (Just snapshot) initial
@@ -41,7 +43,7 @@ verify fixture = do
         refreshed = received (Just (snapshot { cutoffUnix = snapshot.cutoffUnix + 10.0 })) current
         failed = received Nothing current
         degraded = received (Just (snapshot { stale = true, samplesUnavailable = true })) current
-        idle = snapshot { errors = [], windows = map (_ { timings = [], incomplete = false }) snapshot.windows }
+        idle = snapshot { errors = [], gauges = [], windows = map (_ { timings = [], incomplete = false }) snapshot.windows }
         recovered = render (received (Just idle) failed)
         redisDown = render (received (Just (snapshot { errors = [], errorsIncomplete = true, samplesUnavailable = true })) current)
         lagging = received (Just (idle { cutoffUnix = snapshot.cutoffUnix - 10.0 })) current
@@ -61,7 +63,7 @@ verify fixture = do
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
       check (not current.updates && not failed.updates && refreshed.updates) "Animate only after a second valid snapshot"
       check (not (contains (Pattern " dark_") html)
-        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) (controls All ByOperation) refreshed))) "Expected optional dark theme"
+        && contains (Pattern " dark_") (renderWith true All ByOperation false refreshed)) "Expected optional dark theme"
       let
         addTimings w
           | w.seconds == 86400.0 = w { timings = w.timings <>
@@ -71,7 +73,7 @@ verify fixture = do
               , { service: "billing", operation: "empty", count: "0", p99Us: 3000000.0 }
               ] }
           | otherwise = w
-        updated = received (Just (snapshot { windows = map addTimings snapshot.windows, errors = [] })) current
+        updated = received (Just (snapshot { windows = map addTimings snapshot.windows, errors = [], gauges = [] })) current
         yellowOrRed = filtered YellowOrRed updated
         red = filtered Red updated
         noMatch = filtered Red current
@@ -103,6 +105,35 @@ verify fixture = do
       check (contains (Pattern "No timings reported.") (filtered Red (received (Just idle) current)))
         "Filtered idle state should indicate no data"
       check (contains (Pattern ">1 timing</span></td>") html) "Expected plain timing count"
+      case split (Pattern "<th scope=\"row\">workers.idle<span") noMatch of
+        [ before, billing, checkout ] -> do
+          for_ [ "<h2>Gauges</h2>", "Filter gauge values", "All", "&gt; 0", "Latest value" ] \part ->
+            check (contains (Pattern part) before) ("Missing gauge control or heading " <> part)
+          check (not (contains (Pattern "Last seen") before || contains (Pattern "11:58:45 UTC") billing
+            || contains (Pattern "11:59:00 UTC") checkout)) "Unexpected gauge timestamp"
+          check (contains (Pattern ">billing</span></th>") billing && contains (Pattern "<strong>12</strong>") billing
+            && contains (Pattern ">Stale</span>") billing)
+            "Older gauge missing value or stale warning"
+          check (contains (Pattern ">checkout</span></th>") checkout && contains (Pattern "<strong>0</strong>") checkout
+            && not (contains (Pattern ">Stale</span>") checkout))
+            "A zero gauge at 60 seconds should still be current"
+        _ -> throw "Expected a service below each gauge name after filtering latency"
+      let
+        positive = renderWith false All ByOperation true
+        nonzero = positive current
+        zeros = snapshot { gauges = map (_ { value = 0.0 }) snapshot.gauges }
+        noGauges = positive (received (Just zeros) current)
+        unavailable = positive (received (Just (idle { gaugesIncomplete = true })) current)
+      check (Array.length (split (Pattern "workers.idle") nonzero) == 2
+        && contains (Pattern "<strong>12</strong>") nonzero && not (contains (Pattern "<strong>0</strong>") nonzero)
+        && contains (Pattern "0 µs") nonzero && contains (Pattern ">17</td>") nonzero)
+        "Positive gauge filter should exclude only zero gauges and leave latency and errors intact"
+      check (contains (Pattern "No gauges match this filter.") noGauges
+        && contains (Pattern "Filter gauge values") noGauges && not (contains (Pattern "workers.idle") noGauges))
+        "Missing empty state or controls after filtering out all gauges"
+      check (contains (Pattern "Gauge data unavailable.") unavailable && contains (Pattern "Incomplete</span>") unavailable)
+        "Gauge outage presented as idle"
+      check (not (contains (Pattern "Gauges") recovered)) "Expired gauges still visible"
       case split (Pattern "<h2>Errors</h2>") html of
         [ _, errors ] -> do
           check (Array.length (split (Pattern "<summary>card") errors) == 3)

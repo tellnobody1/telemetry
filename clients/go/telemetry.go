@@ -47,6 +47,16 @@ func (c *Client) Timing(operation string, elapsed time.Duration) {
 	c.send(2, timing)
 }
 
+// Gauge reports the current value of an unsigned 32-bit gauge, including zero.
+func (c *Client) Gauge(name string, value int64) {
+	if c == nil || value < 0 || value > math.MaxUint32 || !label.MatchString(name) {
+		return
+	}
+	gauge := field(nil, 1, name)
+	gauge = binary.AppendUvarint(append(gauge, 2<<3), uint64(value))
+	c.send(4, gauge)
+}
+
 // Failure sends only the type of the error or event and up to three reporting
 // frames. It never formats the value, message, arguments or source file paths.
 func (c *Client) Failure(group string, cause any) {

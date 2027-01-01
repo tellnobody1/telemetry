@@ -13,7 +13,7 @@ import Proto.Decode as Decode
 import Proto.Message (Encoder, byteString, string, uint32)
 import Proto.Uint8Array (Uint8Array)
 import Proto.Uint8Array as Bytes
-import Wire (Failure, Report, ReportPayload(..), Timing)
+import Wire (Failure, Report, ReportPayload(..))
 
 validLabel :: String -> Boolean
 validLabel text = size > 0 && size <= 96 && String.countPrefix allowed text == size
@@ -78,12 +78,11 @@ label bytes input = do
   guard (validLabel text)
   pure text
 
-timing :: Uint8Array -> Maybe Timing
-timing bytes = do
+-- Timings and gauges share the same label and explicit uint32 layout.
+measurement :: (String -> Number -> ReportPayload) -> Uint8Array -> Maybe ReportPayload
+measurement make bytes = do
   input <- fields 2 2 bytes
-  operation <- label bytes input
-  durationUs <- required uint32 bytes input 2
-  pure { operation, durationUs }
+  make <$> label bytes input <*> required uint32 bytes input 2
 
 failure :: Uint8Array -> Maybe Failure
 failure bytes = do
@@ -98,12 +97,17 @@ failure bytes = do
 
 decodeReport :: Uint8Array -> Maybe Report
 decodeReport packet = do
-  input <- fields 3 2 packet
+  input <- fields 4 2 packet
   service <- label packet input
-  payload <- case at 2 input, at 3 input of
-    [ field ], [] -> ReportTiming <$> (value byteString packet field >>= timing)
-    [], [ field ] -> ReportFailure <$> (value byteString packet field >>= failure)
-    _, _ -> Nothing
+  payload <- case Array.filter (\field -> field.number /= 1) input of
+    [ field ] -> do
+      bytes <- value byteString packet field
+      case field.number of
+        2 -> measurement (\operation durationUs -> ReportTiming { operation, durationUs }) bytes
+        3 -> ReportFailure <$> failure bytes
+        4 -> measurement (\name reading -> ReportGauge { name, value: reading }) bytes
+        _ -> Nothing
+    _ -> Nothing
   pure { service, payload }
 
 validRequest :: Uint8Array -> Boolean

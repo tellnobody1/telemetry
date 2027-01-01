@@ -6,6 +6,7 @@ import Aggregate (slot)
 import Control.Parallel (parTraverse)
 import Data.DateTime.Instant (unInstant)
 import Data.Either (Either(..))
+import Data.Foldable (any, foldMap)
 import Data.Maybe (Maybe(..))
 import Data.Number as Number
 import Effect (Effect)
@@ -48,8 +49,10 @@ refresh url redis cutoffUnix = do
       Left _ -> do
         liftEffect $ log "Error counts unavailable from Redis."
         pure { errors: [], gap: true }
-    assemble windows { errors, gap } =
-      { cutoffUnix, windows, stale: false, samplesUnavailable: gap, errors, errorsIncomplete: gap }
+    assemble summaries { errors, gap } =
+      { cutoffUnix, windows: map _.window summaries, stale: false, samplesUnavailable: gap, errors, errorsIncomplete: gap
+      , gauges: foldMap _.gauges summaries, gaugesIncomplete: any _.gaugesIncomplete summaries
+      }
   snapshot <- sequential (assemble <$> parallel timings <*> parallel groups)
   Current snapshot <$> encode msgSnapshot snapshot
 

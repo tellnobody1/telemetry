@@ -9,7 +9,7 @@ help:
 	@printf '%s\n' \
 	  'make dev          Build and run locally with both native stores' \
 	  'make start        Run on loopback in the background' \
-	  'make demo         Send grouped errors and timings to the local collector' \
+	  'make demo         Send errors, a gauge and timings to the local collector' \
 	  'make stop         Drain the background collector and stop native stores' \
 	  'make status       Check background collector and native stores' \
 	  'make build        Compile both backend and frontend' \
@@ -74,9 +74,10 @@ demo:
 
 test: purs
 	protoc -Iproto --encode=telemetry.v1.Report $(PROTO) < backend/test/report.textproto > .build/report.bin
+	protoc -Iproto --encode=telemetry.v1.Report $(PROTO) < backend/test/gauge.textproto > .build/gauge.bin
 	protoc -Iproto --encode=telemetry.v1.Snapshot $(PROTO) < web/test/snapshot.textproto > .build/snapshot.bin
 	@set -e; for dir in output output-es; do \
-	  bun --loader .lua:text -e '(await import("./'$$dir'/Test.Backend/index.js")).verify(await Bun.file(".build/report.bin").bytes())()'; \
+	  bun --loader .lua:text -e '(await import("./'$$dir'/Test.Backend/index.js")).verify(await Bun.file(".build/report.bin").bytes())(await Bun.file(".build/gauge.bin").bytes())()'; \
 	  bun -e '(await import("./'$$dir'/Test.Main/index.js")).verify(await Bun.file(".build/snapshot.bin").bytes())()'; \
 	done
 

@@ -47,6 +47,14 @@ class TelemetryTest(unittest.TestCase):
         with self.assertRaises(socket.timeout):
             self.socket.recv(1201)
 
+    def test_gauge_bounds_and_explicit_zero(self):
+        self.client.gauge("bad label", 1)
+        for invalid in [-1, 2**32, 1.5, True]:
+            self.client.gauge("invalid", invalid)
+        for value in [0, 4294967295]:
+            self.client.gauge("workers.active", value)
+            self.assertReport(f'gauge {{ name: "workers.active" value: {value} }}')
+
     def test_failures_exclude_library_frames_and_raw_messages(self):
         def parse(depth):
             return parse(depth - 1) if depth else json.loads("secret input")

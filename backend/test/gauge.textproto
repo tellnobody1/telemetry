@@ -1,0 +1,2 @@
+service: "api"
+gauge { name: "active" value: 0 }

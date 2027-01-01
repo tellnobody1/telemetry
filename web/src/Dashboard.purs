@@ -19,14 +19,14 @@ import React.Basic.DOM as D
 import React.Basic.DOM.Events (target, targetValue)
 import React.Basic.Events (handler, handler_)
 import Web.DOM.Element as Element
-import Wire (ErrorGroup, Latency, Snapshot, Window)
+import Wire (ErrorGroup, GaugeReading, Latency, Snapshot, Window)
 
 -- CSS Modules exports a static mapping at bundle time.
 foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
-  , warning :: String, sample :: String, errors :: String, status :: String
+  , warning :: String, sample :: String, errors :: String, gauges :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
-  , heading :: String, filterLabel :: String, filters :: String
+  , heading :: String, filterLabel :: String, filters :: String, gaugeFilter :: String
   , greenDot :: String, yellowDot :: String, redDot :: String
   , updates :: String, dark :: String
   }
@@ -85,6 +85,8 @@ type LatencyControls =
   , sort :: LatencySort, setSort :: LatencySort -> Effect Unit
   }
 
+type GaugeControls = { positiveOnly :: Boolean, setPositiveOnly :: Boolean -> Effect Unit }
+
 thresholdUs :: LatencyFilter -> Number
 thresholdUs All = 0.0
 thresholdUs YellowOrRed = 300000.0
@@ -122,8 +124,24 @@ latencyFilters { selected, select } =
         }
     ]
 
-view :: Boolean -> Effect Unit -> LatencyControls -> State -> JSX
-view dark toggleTheme controls { snapshot, failed, updates } = D.main
+gaugeFilters :: GaugeControls -> JSX
+gaugeFilters { positiveOnly, setPositiveOnly } =
+  let description = "Filter gauge values"
+  in fragment
+    [ D.label { className: styles.filterLabel, htmlFor: "gauges", children: [ text description ] }
+    , D.select
+        { className: styles.filters <> " " <> styles.gaugeFilter, id: "gauges", title: description
+        , value: if positiveOnly then "positive" else "all"
+        , onChange: handler targetValue (setPositiveOnly <<< (_ == Just "positive"))
+        , children:
+            [ D.option { value: "all", children: [ text "All" ] }
+            , D.option { value: "positive", children: [ text "> 0" ] }
+            ]
+        }
+    ]
+
+view :: Boolean -> Effect Unit -> LatencyControls -> GaugeControls -> State -> JSX
+view dark toggleTheme controls gauges { snapshot, failed, updates } = D.main
   { className: styles.dashboard
       <> (if dark then " " <> styles.dark else "")
       <> (if updates then " " <> styles.updates else "")
@@ -144,12 +162,12 @@ view dark toggleTheme controls { snapshot, failed, updates } = D.main
       , case snapshot of
           Nothing | failed -> notice "Telemetry unavailable. Retrying automatically."
           Nothing -> D.p { role: "status", children: [ text "Loading telemetry…" ] }
-          Just current -> snapshotView failed controls current
+          Just current -> snapshotView failed controls gauges current
       ]
   }
 
-snapshotView :: Boolean -> LatencyControls -> Snapshot -> JSX
-snapshotView failed controls snapshot =
+snapshotView :: Boolean -> LatencyControls -> GaugeControls -> Snapshot -> JSX
+snapshotView failed controls gauges snapshot =
   let
     windows = Array.sortWith _.seconds snapshot.windows
     missing = map windowLabel (Array.filter _.incomplete windows)
@@ -165,6 +183,11 @@ snapshotView failed controls snapshot =
     , D.section_
         [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters controls ] }
         , latencyTable windows controls
+        ]
+    , if Array.null snapshot.gauges && not snapshot.gaugesIncomplete then empty
+      else D.section_
+        [ D.div { className: styles.heading, children: [ D.h2_ [ text "Gauges" ], gaugeFilters gauges ] }
+        , gaugeTable gauges.positiveOnly snapshot
         ]
     , D.section_
         [ D.h2_ [ text "Errors" ]
@@ -244,6 +267,39 @@ timing { count, p99Us } = fragment
   [ if count == "0" then D.strong_ [ text "—" ] else duration p99Us
   , meta (count <> if count == "1" then " timing" else " timings")
   ]
+
+gaugeTable :: Boolean -> Snapshot -> JSX
+gaugeTable positiveOnly { cutoffUnix, gauges, gaugesIncomplete } =
+  let
+    visible = if positiveOnly then Array.filter (\gauge -> gauge.value > 0.0) gauges else gauges
+    message = if Array.null gauges then "Gauge data unavailable." else "No gauges match this filter."
+    key :: GaugeReading -> Tuple String String
+    key gauge = Tuple gauge.name gauge.service
+    row gauge = D.tr
+      { key: show (key gauge)
+      , children:
+          [ D.th { scope: "row", children: [ text gauge.name, meta gauge.service ] }
+          , D.td_
+              [ D.strong_ [ text (toString gauge.value) ]
+              , if cutoffUnix - gauge.lastUnix > 60.0 then D.span { className: styles.warning, children: [ text "Stale" ] }
+                else empty
+              ]
+          ]
+      }
+  in D.div
+    { className: styles.table <> " " <> styles.gauges
+    , children:
+        [ D.table_
+            [ D.thead_ [ D.tr_
+                [ D.th { scope: "col", children: [ text "Gauge", meta "Service" ] }
+                , D.th { scope: "col", children: [ text "Latest value", coverageWarning gaugesIncomplete ] }
+                ] ]
+            , D.tbody_ if Array.null visible then
+                [ D.tr_ [ D.td { colSpan: 2, children: [ text message ] } ] ]
+              else map row (Array.sortWith key visible)
+            ]
+        ]
+    }
 
 errorTable :: Array ErrorGroup -> Boolean -> JSX
 errorTable errors incomplete =

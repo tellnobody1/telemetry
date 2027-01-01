@@ -64,6 +64,7 @@ dashboard = React.component "Dashboard" \initialDark -> React.do
   Tuple dark setDark <- React.useState' initialDark
   Tuple selected select <- React.useState' All
   Tuple sort setSort <- React.useState' ByOperation
+  Tuple positiveOnly setPositiveOnly <- React.useState' false
   let
     toggleTheme = do
       setDark (not dark)
@@ -71,7 +72,7 @@ dashboard = React.component "Dashboard" \initialDark -> React.do
   React.useEffectOnce do
     fiber <- launchAff $ subscribe (update <<< received)
     pure $ launchAff_ $ killFiber (error "Dashboard unmounted") fiber
-  pure (view dark toggleTheme { selected, select, sort, setSort } state)
+  pure (view dark toggleTheme { selected, select, sort, setSort } { positiveOnly, setPositiveOnly } state)
 
 main :: Effect Unit
 main = do

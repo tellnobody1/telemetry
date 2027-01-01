@@ -31,10 +31,15 @@ func TestReports(t *testing.T) {
 	client, receiver := loopback(t)
 	client.Timing("bad label", time.Second)
 	client.Timing("pay", -1)
+	client.Gauge("bad label", 1)
+	client.Gauge("negative", -1)
+	client.Gauge("overflow", 1<<32)
 	client.Failure(strings.Repeat("x", 97), errors.New("invalid group"))
 	client.Failure("pay", nil)
 	client.Timing("pay", 999*time.Nanosecond)
 	client.Timing("pay", 24*time.Hour)
+	client.Gauge("workers.active", 0)
+	client.Gauge("workers.active", 1<<32-1)
 	client.Failure("pay.failed", errors.New("private data"))
 	client.Close()
 	client.Timing("late", time.Second)
@@ -43,6 +48,8 @@ func TestReports(t *testing.T) {
 	for _, expected := range [][]string{
 		{`operation: "pay"`, "duration_us: 0"},
 		{`operation: "pay"`, "duration_us: 4294967295"},
+		{`name: "workers.active"`, "value: 0"},
+		{`name: "workers.active"`, "value: 4294967295"},
 		{`group_id: "pay.failed"`, `exception_type: "*errors.errorString"`, `exception_message: ""`, "TestReports:"},
 	} {
 		var buf [1201]byte
