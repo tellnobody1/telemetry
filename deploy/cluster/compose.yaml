@@ -60,7 +60,7 @@ services:
   vmstorage:
     profiles: [storage]
     image: victoriametrics/vmstorage:v1.159.0-cluster
-    command: [-storageDataPath=/data, -retentionPeriod=1y, -dedup.minScrapeInterval=1ms]
+    command: [-storageDataPath=/data, -retentionPeriod=25h, -dedup.minScrapeInterval=1ms]
     ports:
       - "${NODE_IP}:8400:8400"
       - "${NODE_IP}:8401:8401"
@@ -71,7 +71,7 @@ services:
   vlstorage:
     profiles: [storage]
     image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=1y]
+    command: [-storageDataPath=/data, -retentionPeriod=1M]
     ports:
       - "${NODE_IP}:9428:9428"
     volumes:

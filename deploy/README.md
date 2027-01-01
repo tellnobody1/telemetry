@@ -6,11 +6,12 @@ Use trusted private networks. These examples provide no TLS or application authe
 
 ## Retention and upgrades
 
-Set `-retentionPeriod=1y` on both VictoriaMetrics and VictoriaLogs. In a cluster, apply it to every `vmstorage` and `vlstorage` node. Size both sets of volumes for a year of data. VictoriaMetrics retains timing bins, error counts, timestamps and collector health. VictoriaLogs retains sampled exception details.
+- Set `-retentionPeriod=25h` on VictoriaMetrics or every `vmstorage` node for timing bins and collector health. Latency windows remain 5 minutes, 1 hour and 24 hours.
+- Set `-retentionPeriod=1M` on VictoriaLogs or every `vlstorage` node. Size log volumes for one summary per active error group per collector per ten-second interval. VictoriaLogs alone supplies the count, first and last seen and latest example for the rolling 31 days ending at the snapshot cutoff.
 
-Restart the storage processes with the new flags and their existing volumes. Deploy the collector and web assets together. The dashboard reads error counts and first and last seen directly from VictoriaMetrics for the year ending at the snapshot cutoff. Latency windows remain 5 minutes, 1 hour and 24 hours.
+Back up any history you need before shortening retention. Restart the storage processes with the new flags and their existing volumes. Data older than the new limits becomes eligible for deletion. Collectors need no persistent volume.
 
-Collectors need no persistent volume. Earlier versions also wrote interval metrics to VictoriaMetrics. The new version reads those points directly and does not import local totals. Increasing retention cannot recover metrics or log examples already deleted.
+Upgrade all collectors and web assets together. Error totals start with the first new summaries. There is no automatic migration of previous VictoriaMetrics counts, and earlier VictoriaLogs examples lack counts. During a rolling upgrade the new dashboard only counts errors from upgraded collectors.
 
 ## Single server
 
@@ -140,4 +141,4 @@ bun deploy/route-test.mjs 10.20.0.11 http://10.20.0.11:8090 16 drain
 1. Keep the entry point running. During the 30-second transition, stop only the receiving backend with `docker compose --env-file deploy/cluster/.env -f deploy/cluster/compose.yaml stop backend` on that host, or drain the receiving Kubernetes pod. Confirm which collector received traffic before and after from the per-run counts. Restore the stopped backend with the same Compose command ending in `start backend` between runs.
 2. The probe keeps the original sockets open, sends 1 ms timings and reports differences between sent and observed counts by phase. The latest summary can take an extra refresh to appear across shards. The probe waits for a fresh cutoff at least ten seconds past the last send and checks all three windows. Record transition losses separately. UDP offers no delivery guarantee.
 3. In a separate drill, interrupt a collector without a graceful stop. Check for an incomplete window while surviving collectors keep updating. Restore the collector and confirm completed results from its previous run remain visible.
-4. Stop one storage shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**. Repeat independently for metrics and logs. Confirm that losing samples leaves the total count and last-seen time visible for each error group. Restart a collector and verify that `Snapshot.errors` still includes groups older than 24 hours.
+4. Stop one storage shard at a time while its gateway still lists it. Check for partial or unavailable results and restore the **same volume**. Repeat independently for metrics and logs. Confirm that a missing log shard triggers a warning for error totals. After recovery, restart a collector and verify that `Snapshot.errors` still includes groups last seen more than 24 hours ago within the past 31 days.

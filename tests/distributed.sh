@@ -69,8 +69,8 @@ send 3 3 fast
 send 3 2 slow
 expect_snapshot "$a" 105 100000 1
 
-# A graceful stop writes the open interval at its upcoming right edge.
-cat "$dir/error" >&3
+# A graceful stop must publish this final example before the collector exits.
+report 'failure { group_id: "timeout" exception_type: "Timeout" exception_message: "final" }' >&3
 sleep 0.2
 kill -TERM "$first"
 wait "$first"
@@ -79,24 +79,23 @@ end=$(( $(date +%s) + 20 ))
 drained=false
 for _ in {1..30}; do
   if curl -fsS --noproxy '*' --max-time 3 -G "http://127.0.0.1:$metrics/api/v1/export" \
-       --data-urlencode "match[]={__name__=~\"telemetry_(errors|presence)\",run=~\"$service-a-.*\"}" \
+       --data-urlencode 'match[]={__name__=~"telemetry_(errors|first|last|presence)"}' \
        --data-urlencode "end=$end" |
-     jq -se 'def points(m): [.[] | select(.metric.__name__ == m) | .values[]];
-             (points("telemetry_errors") | add) == 66 and (points("telemetry_presence") | max) == 2' >/dev/null; then
-    echo "Surviving collector drained its final error and published the stop marker"
+     jq -se 'all(.[]; .metric.__name__ == "telemetry_presence") and ([.[].values[]] | max) == 2' >/dev/null; then
+    echo "VictoriaMetrics contains the stop marker and no error metrics"
     drained=true
     break
   fi
   sleep 0.5
 done
-[[ $drained == true ]] || { echo "Missing final error or stop marker" >&2; exit 1; }
+[[ $drained == true ]] || { echo "Missing stop marker or unexpected error metrics" >&2; exit 1; }
 
-# Reopen the same metrics store with an empty log store. Both collectors’
-# totals, including the final drain, must be readable without any examples.
+# Reopen the same logs with empty metrics. Both collectors' totals and the
+# latest example must survive, including the last interval closed on drain.
 kill -TERM "$vm" "$vl"
 wait "$vm"; vm=''
 wait "$vl"; vl=''
-mv "$dir/logs" "$dir/expired-logs"
+mv "$dir/metrics" "$dir/old-metrics"
 start_metrics
 start_logs
 UDP_PORT=$a HTTP_PORT=$a scripts/run.sh >"$dir/restarted.log" 2>&1 &
@@ -106,9 +105,10 @@ for _ in {1..35}; do
   if curl -fsS --noproxy '*' --max-time 5 -H 'Content-Type: application/proto' --data-binary '' \
       "http://127.0.0.1:$a/telemetry.v1.Dashboard/GetSnapshot" |
     protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
-    grep -q 'count: "106"' "$dir/snapshot" && grep -q 'sample_unix: 0' "$dir/snapshot" &&
-    grep -q 'samples_unavailable: true' "$dir/snapshot" && grep -q 'stale: false' "$dir/snapshot"; then
-    echo 'VictoriaMetrics restored all 106 errors after restart without logs'
+    grep -q 'count: "106"' "$dir/snapshot" && grep -q 'exception_message: "final"' "$dir/snapshot" &&
+    grep -q 'errors_incomplete: false' "$dir/snapshot" && grep -q 'samples_unavailable: false' "$dir/snapshot" &&
+    grep -q 'stale: false' "$dir/snapshot"; then
+    echo 'VictoriaLogs restored all 106 errors and the final example after restart with empty metrics'
     exit 0
   fi
   sleep 1

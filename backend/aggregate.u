@@ -1,5 +1,5 @@
 -- Timestamps in the API are seconds. Intervals are [start, start+10).
--- Storage stamps each delta at its right edge for MetricsQL's (start,end].
+-- MetricsQL uses right-edge timestamps. LogsQL uses the interval start.
 slot : Nat -> Nat
 slot now = (now / 10) * 10
 
@@ -29,53 +29,30 @@ percentile counts =
   (total, select (total - (total / 100)) (Map.toList counts))
 
 structural type Occurrences = Occurrences Nat Nat Nat Incident
-structural type Interval = Interval (Map (Text, Text, Nat) Nat) (Map (Text, Text) Occurrences) Nat Nat
+structural type Interval = Interval (Map (Text, Text, Nat) Nat) (Map (Text, Text) Occurrences) Nat Nat Nat
 
 emptyInterval : Interval
-emptyInterval = Interval Map.empty Map.empty 0 0
+emptyInterval = Interval Map.empty Map.empty 0 0 0
 
 -- Bound live state even when publishers send distinct names for each event.
 -- Count discarded reports separately, so a saturated collector can warn.
 accept : Nat -> Optional Observation -> Interval -> Interval
 accept now report interval =
-  (Interval bins groups dropped malformed) = interval
+  (Interval bins groups dropped lostErrors malformed) = interval
   full = (Map.size bins + Map.size groups) >= 8192
-  lost = Interval bins groups (dropped + 1) malformed
   match report with
-    None -> Interval bins groups dropped (malformed + 1)
+    None -> Interval bins groups dropped lostErrors (malformed + 1)
     Some (Timing svc op us) ->
       key = (svc, op, bin us)
-      if full && not (Map.contains key bins) then lost
+      if full && not (Map.contains key bins) then Interval bins groups (dropped + 1) lostErrors malformed
       else
         add prior = Some (1 + Optional.getOrElse 0 prior)
-        Interval (Map.alter add key bins) groups dropped malformed
+        Interval (Map.alter add key bins) groups dropped lostErrors malformed
     Some (Error svc name sample) ->
       key = (svc, name)
-      if full && not (Map.contains key groups) then lost
+      if full && not (Map.contains key groups) then Interval bins groups dropped (lostErrors + 1) malformed
       else
         add = cases
           None -> Some (Occurrences 1 now now sample)
           Some (Occurrences n first _ _) -> Some (Occurrences (n + 1) first now sample)
-        Interval bins (Map.alter add key groups) dropped malformed
-
--- Within each five-minute block, publish an example on first observation.
--- Keep one pending example per group, flushing the latest at the boundary.
-structural type Examples = Examples (Map (Text, Text) (Nat, Incident))
-sampleBatch : Boolean -> Examples -> Map (Text, Text) Occurrences -> (Examples, [(Text, Text, Nat, Incident)])
-sampleBatch closing prior groups =
-  (Examples pending) = prior
-  choose acc key occ =
-    (state, out) = acc
-    (svc, name) = key
-    (Occurrences _ _ last sample) = occ
-    match Map.lookup key state with
-      None -> (Map.insert key (0, sample) state, (svc, name, last, sample) List.+: out)
-      Some _ -> (Map.insert key (last, sample) state, out)
-  (next, ready) = Map.foldLeftWithKey choose (pending, []) groups
-  if closing || (Map.size next >= 8192) then
-    append out key value =
-      (svc, name) = key
-      (t, sample) = value
-      if t == 0 then out else (svc, name, t, sample) List.+: out
-    (Examples Map.empty, Map.foldLeftWithKey append ready next)
-  else (Examples next, ready)
+        Interval bins (Map.alter add key groups) dropped lostErrors malformed

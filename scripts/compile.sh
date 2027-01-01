@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 cp -R .build/code "$work/db"
 export UCM_DB="$work/db"
 cat backend/*.u > "$work/program.u"
-if [ "$target" = verify ]; then cat tests/*.u >> "$work/program.u"; fi
+if [ "$target" != main ]; then cat "tests/$target.u" >> "$work/program.u"; fi
 printf 'load %s/program.u\nupdate\ncompile %s %s/program\nquit\n' "$work" "$target" "$work" |
   scripts/ucm --no-file-watch > ".build/$target.log" 2>&1 || { cat ".build/$target.log"; exit 1; }
 if [ ! -s "$work/program.uc" ]; then cat ".build/$target.log"; exit 1; fi

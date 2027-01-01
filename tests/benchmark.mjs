@@ -13,7 +13,7 @@ const command = (...cmd) => {
   if (!p.success) throw new Error("Failed to sample " + cmd.join(" "))
   return p.stdout.toString().trim()
 }
-const disk = () => parseInt(command("du", "-sk", ".build/stores/data/metrics"))
+const disk = store => parseInt(command("du", "-sk", ".build/stores/data/" + store))
 const ticks = process.platform === "linux" ? Number(command("getconf", "CLK_TCK")) : 0
 async function usage() {
   const [time, rss] = command("ps", "-p", pid, "-o", "time=,rss=").split(/\s+/)
@@ -36,13 +36,22 @@ async function snapshot() {
     { "Content-Type": "application/proto", "Connect-Protocol-Version": "1" }, new Uint8Array())
   return fromBinary(Snapshot, new Uint8Array(await response.arrayBuffer()))
 }
-async function query(prefix, time, uncached) {
-  const query = `sum(sum_over_time({__name__=~"telemetry_(bin|errors)",svc=~"${prefix}.*"}[24h]))`
+async function queryTimings(prefix, time, uncached) {
+  const query = `sum(sum_over_time(telemetry_bin{svc=~"${prefix}.*"}[24h]))`
   const start = performance.now()
   const response = await read(8428, "/api/v1/query", {}, new URLSearchParams({ query, time, nocache: uncached ? "1" : "0" }))
   const result = await response.json()
   if (result.isPartial || result.status !== "success") throw new Error("Incomplete metric results")
   return { count: Number(result.data.result[0]?.value[1] ?? 0), ms: (performance.now() - start).toFixed(2) }
+}
+async function queryErrors(prefix, cutoff) {
+  const query = `source:="telemetry.errors.v1" svc:="${prefix}"* | uniq by (svc,key,run,_time,n) | stats sum(n) as total, count() as rows`
+  const params = new URLSearchParams({ query, start: cutoff - 31 * 86400, end: cutoff })
+  const start = performance.now()
+  const response = await read(9428, "/select/logsql/query", {}, params)
+  if (response.headers.get("vl-partial-response") === "true") throw new Error("Incomplete log results")
+  const { rows, total } = await response.json()
+  return { count: rows === "0" ? 0 : Number(total), ms: (performance.now() - start).toFixed(2) }
 }
 
 async function run(socket, rate, services, operations, groups) {
@@ -54,7 +63,8 @@ async function run(socket, rate, services, operations, groups) {
     const error = { case: "failure", value: { groupId: "g" + i % groups, exceptionType: "Test", exceptionMessage: "synthetic" } }
     for (const payload of [timing, error]) packets.push(toBinary(Report, create(Report, { service, payload })))
   }
-  const before = disk()
+  const beforeVM = disk("metrics")
+  const beforeVL = disk("logs")
   const initial = await usage()
   const start = performance.now()
   let sent = 0
@@ -74,22 +84,26 @@ async function run(socket, rate, services, operations, groups) {
   while (Date.now() - end < 45000) {
     await Bun.sleep(250)
     const result = await snapshot()
-    if (result.stale || result.cutoffUnix * 1000 <= end || result.cutoffUnix === cutoff) continue
+    if (result.stale || result.errorsIncomplete || result.cutoffUnix * 1000 <= end || result.cutoffUnix === cutoff) continue
     cutoff = result.cutoffUnix
     const lag = Date.now() - end
     const window = result.windows.find(w => w.seconds === 86400)
-    const visible = [...window.timings, ...result.errors].filter(r => r.service.startsWith(prefix))
+    const observed = rows => rows.filter(r => r.service.startsWith(prefix))
       .reduce((n, r) => n + Number(r.count), 0)
-    const first = await query(prefix, cutoff, true)
-    await query(prefix, cutoff, false)
-    const repeat = await query(prefix, cutoff, false)
-    if (visible !== first.count || visible !== repeat.count) {
-      console.warn("Visibility lag", { prefix, cutoff, visible, first, repeat })
+    const timings = observed(window.timings)
+    const errors = observed(result.errors)
+    const first = await queryTimings(prefix, cutoff, true)
+    await queryTimings(prefix, cutoff, false)
+    const repeat = await queryTimings(prefix, cutoff, false)
+    const logs = await queryErrors(prefix, cutoff)
+    if (timings !== first.count || timings !== repeat.count || errors !== logs.count) {
+      console.warn("Visibility lag", { prefix, cutoff, timings, errors, first, repeat, logs })
       continue
     }
-    const size = disk()
-    console.log(rate, Math.round(sent * 1000 / elapsed), services, operations, groups, sent, visible, sent - visible,
-      cpu, last.rss, size, size - before, first.ms, repeat.ms, lag)
+    const vm = disk("metrics")
+    const vl = disk("logs")
+    console.log(rate, Math.round(sent * 1000 / elapsed), services, operations, groups, sent, timings, errors,
+      sent - timings - errors, cpu, last.rss, vm, vm - beforeVM, vl, vl - beforeVL, first.ms, repeat.ms, logs.ms, lag)
     return
   }
   throw new Error("No consistent fresh snapshot within 45 seconds")
@@ -98,7 +112,7 @@ async function run(socket, rate, services, operations, groups) {
 await snapshot()
 const socket = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0 })
 try {
-  console.log("target/s actual/s services ops groups sent observed gap cpu% rssKiB vmKiB deltaKiB uncachedMs repeatMs lagMs")
+  console.log("target/s actual/s services ops groups sent timings errors gap cpu% rssKiB vmKiB vmDeltaKiB vlKiB vlDeltaKiB vmUncachedMs vmRepeatMs vlMs lagMs")
   for (const test of [[100,1,1,1], [500,1,1,1], [100,8,1,1], [100,1,16,1], [100,1,1,16]]) await run(socket, ...test)
 } finally {
   socket.close()

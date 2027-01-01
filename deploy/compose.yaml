@@ -29,7 +29,7 @@ services:
     image: victoriametrics/victoria-metrics:v1.159.0
     command:
       - -storageDataPath=/data
-      - -retentionPeriod=1y
+      - -retentionPeriod=25h
       - -dedup.minScrapeInterval=1ms
       - -search.latencyOffset=2s
       - -search.cacheTimestampOffset=1m
@@ -39,7 +39,7 @@ services:
 
   logs:
     image: victoriametrics/victoria-logs:v1.57.0
-    command: [-storageDataPath=/data, -retentionPeriod=1y]
+    command: [-storageDataPath=/data, -retentionPeriod=1M]
     volumes:
       - logs:/data
     restart: unless-stopped

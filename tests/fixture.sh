@@ -40,13 +40,13 @@ export VM_WRITE_URL=http://127.0.0.1:$metrics/api/v1/import/prometheus VM_QUERY_
 export VL_WRITE_URL=http://127.0.0.1:$logs/insert/jsonline VL_QUERY_URL=http://127.0.0.1:$logs/select/logsql/query
 start_metrics() {
   "$vm_exe" -storageDataPath="$dir/metrics" -httpListenAddr="127.0.0.1:$metrics" \
-    -retentionPeriod=1y -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m >"$dir/vm.log" 2>&1 &
+    -retentionPeriod=25h -dedup.minScrapeInterval=1ms -search.latencyOffset=1s -search.cacheTimestampOffset=1m >"$dir/vm.log" 2>&1 &
   vm=$!
   ready "$vm" "$metrics" health
 }
 start_logs() {
   "$vl_exe" -storageDataPath="$dir/logs" -httpListenAddr="127.0.0.1:$logs" \
-    -retentionPeriod=1y >"$dir/vl.log" 2>&1 &
+    -retentionPeriod=1M >"$dir/vl.log" 2>&1 &
   vl=$!
   ready "$vl" "$logs" health
 }

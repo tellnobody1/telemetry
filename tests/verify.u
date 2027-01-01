@@ -39,22 +39,23 @@ checkConnect = do
 
 checkErrorGroups : '{Exception} ()
 checkErrorGroups = do
-  row part n =
-    metric = Json.object [("part",Json.text part),("svc",Json.text "api"),("key",Json.text "timeout")]
-    Json.object [("metric",metric),("value",Json.array [Json.text "0",Json.text n])]
-  rows = [row "last" "90",row "errors" "7",row "first" "10"]
-  (entries,gap) = errorGroups (false,rows)
-  require (not gap) "complete errors flagged as partial"
-  match entries with
-    [(("api","timeout"),parts)] ->
-      require ((lookupCount "errors" parts == 7) && (lookupCount "first" parts == 10) && (lookupCount "last" parts == 90)) "wrong totals"
-    _ -> Exception.raiseGeneric "wrong error groups" ()
-  incomplete result =
-    (_,missing) = errorGroups result
-    require missing "unmarked partial errors"
-  incomplete (true,rows)
-  incomplete (false,[row "errors" "7"])
-  incomplete (false,row "lost" "1" +: rows)
+  row first last =
+    Json.toText (Json.object [
+      ("svc",Json.text "api"),("key",Json.text "timeout"),("total",Json.text "7"),
+      ("first_seen",Json.text (Nat.toText first)),("last_seen",Json.text (Nat.toText last)),
+      ("kind",Json.text "Timeout"),("frames",Json.text "[]")])
+  cutoff = errorMonth + 10
+  match decodeError cutoff (row 10 (cutoff - 1)) with
+    Some (("api","timeout"),Occurrences 7 10 last (Incident "Timeout" "" [])) ->
+      require (last == cutoff - 1) "incorrect last occurrence"
+    _ -> Exception.raiseGeneric "incorrect monthly error group" ()
+  bad line = match Exception.catch do decodeError cutoff line with
+    Left _ -> ()
+    Right _ -> Exception.raiseGeneric "invalid error summary accepted" line
+  List.foreach bad [row 9 90,row 10 cutoff,row 20 19,"{}"]
+  match decodeError cutoff "{\"total\":\"0\"}" with
+    None -> ()
+    Some _ -> Exception.raiseGeneric "coverage marker became an error" ()
 
 verify : '{IO, Exception} ()
 verify = do
@@ -76,17 +77,30 @@ verify = do
   reject (errorPacket "bad\"label" "" [])
   reject (errorPacket "api" "" ["1","2","3","4"])
   event svc msg = Some (decodeReport (errorPacket svc msg ["pay","调用","attempt"]))
+  (_,Interval _ late _ _ _) = seal 60 (record 59 (event "api" "late") (Buffer 60 Map.empty))
+  match Map.lookup ("api","read.timeout") late with
+    Some (Occurrences 1 60 60 _) -> ()
+    _ -> Exception.raiseGeneric "late report fell outside the assigned interval" ()
   one = accept 60 (event "api" "order 1") emptyInterval
   two = accept 65 (event "api" "order 2") one
-  (Interval _ groups _ _) = accept 65 (event "other" "order 2") two
+  (Interval _ groups _ _ _) = accept 65 (event "other" "order 2") two
   require (Map.size groups == 2) "service isolation"
   match Map.lookup ("api","read.timeout") groups with
     Some (Occurrences 2 60 65 (Incident "Timeout" "order 2" ["pay","调用","attempt"])) -> ()
     _ -> Exception.raiseGeneric "wrong error group" ()
-  (pending,first) = sampleBatch false (Examples Map.empty) groups
-  (waiting,repeated) = sampleBatch false pending groups
-  (_,last) = sampleBatch true waiting Map.empty
-  require ((List.size first == 2) && (List.isEmpty repeated) && (List.size last == 2)) "sampling"
+  require (renderInterval "run" 70 two == "") "error leaked into metrics"
+  pair = (("api","read.timeout"),Occurrences 2 60 65 (Incident "Timeout" "order 2" ["pay","调用","attempt"]))
+  summary = Json.fromText (renderError "node" 60 pair)
+  check k v = require (valueOf k summary == v) "incorrect error field"
+  check "run" "node"
+  check "_time" "60"
+  check "n" "2"
+  check "first_seen" "60"
+  check "last_seen" "65"
+  check "detail" "order 2"
+  match List.map asText (asList (Json.fromText (valueOf "frames" summary))) with
+    ["pay","调用","attempt"] -> ()
+    _ -> Exception.raiseGeneric "lost exception frames" ()
   five = Map.singleton (bin 1000000) 1
   hour = Map.insert (bin 100000) 99 five
   day = Map.insert (bin 10000) 9900 hour
@@ -110,4 +124,4 @@ verify = do
   require (coverageGap 600 300 [run "a" 0 29 600 1]) "gap hidden by later heartbeat"
   require (coverageGap 600 300 []) "missing collectors"
   require ((slot 599 == 590) && (slot 600 == 600)) "boundary"
-  printLine "PASS: Connect streams, wire, groups, sampling, 3 windows, p99 boundaries and coverage"
+  printLine "PASS: Connect streams, wire, monthly errors, 3 windows, p99 boundaries and coverage"

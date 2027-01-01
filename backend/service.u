@@ -21,8 +21,11 @@ structural type Buffer = Buffer Nat (Map Nat Interval)
 record : Nat -> Optional Observation -> Buffer -> Buffer
 record now obs = cases
   Buffer edge data ->
-    start = Nat.max edge (slot now)
-    update old = Some (accept now obs (Optional.getOrElse emptyInterval old))
+    -- The writer can seal a slot between receive and this atomic update.
+    -- Keep occurrence timestamps inside the interval that owns the report.
+    received = Nat.max edge now
+    start = slot received
+    update old = Some (accept received obs (Optional.getOrElse emptyInterval old))
     Buffer edge (Map.alter update start data)
 
 seal : Nat -> Buffer -> (Buffer, Interval)
@@ -40,10 +43,14 @@ listen socket state =
   IO.ref.modify state (record now event)
   listen socket state
 
-publish : Stores -> Text -> Nat -> Boolean -> Examples -> Interval ->{IO, Exception, Threads} Examples
-publish stores source end stopping pending data =
-  (Interval bins groups lost malformed) = data
-  (next, samples) = sampleBatch (stopping || (Nat.mod end 300 == 0)) pending groups
+-- Keep at most the timestamp of the latest lost error interval. Its marker
+-- covers every earlier loss until the last one ages out of the monthly query.
+publish : Stores -> Text -> Text -> Nat -> Boolean -> Optional Nat -> Interval ->{IO, Exception, Threads} Optional Nat
+publish stores source run end stopping pending data =
+  (Interval _ groups lost lostErrors malformed) = data
+  start = end - 10
+  gap = if lostErrors > 0 then Some start else pending
+  logs = Threads.fork do Exception.catch do writeErrors stores run start groups gap
   metrics = Exception.catch do
     writeMetrics stores (renderInterval source end data)
     -- A heartbeat alone cannot prove the preceding data write succeeded.
@@ -52,13 +59,14 @@ publish stores source end stopping pending data =
   match metrics with
     Left _ -> printLine "Interval write failed. Coverage may be incomplete."
     Right _ -> ()
-  match Exception.catch do writeSamples stores samples with
-    Left _ -> printLine "Sample write failed."
-    Right _ -> ()
-  if (lost > 0) || (malformed > 0) then
-    printLine ("Dropped at capacity: " ++ Nat.toText lost ++ ", malformed: " ++ Nat.toText malformed)
+  if (lost + lostErrors > 0) || (malformed > 0) then
+    printLine ("Dropped at capacity: " ++ Nat.toText (lost + lostErrors) ++ ", malformed: " ++ Nat.toText malformed)
   else ()
-  next
+  match !logs with
+    Right _ -> None
+    Left _ ->
+      printLine "Could not write error summaries to VictoriaLogs."
+      if Map.size groups > 0 then Some start else gap
 
 -- One writer replaces the value and its wakeup together, then signals the
 -- old promise. Readers cannot miss a refresh between sending and waiting.
@@ -183,16 +191,16 @@ main = do
       end = start + 10
       if !epoch >= end then
         data = IO.ref.atomically buffer (seal start)
-        next = Threads.scope do publish stores source end false pending data
+        next = Threads.scope do publish stores source id end false pending data
         writer end next
       else if stopping then
         Ref.write ready false
         concurrent.kill worker
         ListenSocket.close socket
         data = IO.ref.atomically buffer (seal start)
-        _ = publish stores source end true pending data
+        _ = publish stores source id end true pending data
         ()
       else
         Threads.sleep (Duration.milliseconds +100)
         writer start pending
-    writer born (Examples Map.empty)
+    writer born None

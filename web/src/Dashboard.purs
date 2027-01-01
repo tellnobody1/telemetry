@@ -152,7 +152,7 @@ snapshotView failed filters snapshot =
       else empty
     , if Array.null missing then empty
       else notice ("Incomplete coverage for " <> joinWith ", " missing <> ". Some collector data is missing.")
-    , if snapshot.samplesUnavailable then notice "Some error examples are unavailable."
+    , if snapshot.samplesUnavailable && not snapshot.errorsIncomplete then notice "Some error examples are unavailable."
       else empty
     , D.section_
         [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters filters ] }
@@ -244,7 +244,7 @@ errorTable errors incomplete =
                 , D.th { scope: "col", children: [ text "Last seen ↓" ] }
                 ] ]
             , D.tbody_ if Array.null errors then
-                [ D.tr_ [ D.td { colSpan: 3, children: [ text "No errors reported." ] } ] ]
+                [ D.tr_ [ D.td { colSpan: 3, children: [ text (if incomplete then "Error data unavailable." else "No errors reported.") ] } ] ]
               else map row (Array.sortBy newestFirst errors)
             ]
         ]

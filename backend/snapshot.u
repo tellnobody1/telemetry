@@ -53,33 +53,10 @@ timingBytes = cases
     (count,us) = percentile bins
     blob 2 (pack [string 1 svc, string 2 operation, string 3 (Nat.toText count), uint 4 us])
 
--- VictoriaMetrics aggregates each series across all collectors. A partial
--- response can contain only some of a group's count, first and last values.
-errorGroups : (Boolean,[Json]) ->{Exception} ([((Text,Text),Map Text Nat)],Boolean)
-errorGroups result =
-  (partial,rows) = result
-  add state row =
-    (groups,gap) = state
-    (metric,part,count) = metricRow row
-    if part == "lost" then (groups,gap || (count > 0))
-    else
-      id = (valueOf "svc" metric,valueOf "key" metric)
-      update old = Some (Map.insert part count (Optional.getOrElse Map.empty old))
-      (Map.alter update id groups,gap)
-  (groups,gap) = List.foldLeft add (Map.empty,partial) rows
-  entries = Map.toList groups
-  incomplete = cases (_,parts) -> Map.size parts != 3
-  (entries,gap || List.any incomplete entries)
-
-errorBytes : Samples -> ((Text,Text),Map Text Nat) -> Bytes
-errorBytes samples = cases
-  ((svc,key),parts) ->
-    count = lookupCount "errors" parts
-    first = lookupCount "first" parts
-    last = lookupCount "last" parts
-    (Samples items _) = samples
-    (ts,Incident kind message frames) = Optional.getOrElse (0,Incident "" "" []) (Map.lookup (svc,key) items)
-    fields = pack [string 1 svc,string 2 key,string 3 (Nat.toText count),uint 4 first,uint 5 last,string 6 kind,string 7 message,pack (List.map (string 8) frames),uint 9 ts]
+errorBytes : ((Text,Text),Occurrences) -> Bytes
+errorBytes = cases
+  ((svc,key),Occurrences count first last (Incident kind message frames)) ->
+    fields = pack [string 1 svc,string 2 key,string 3 (Nat.toText count),uint 4 first,uint 5 last,string 6 kind,string 7 message,pack (List.map (string 8) frames),uint 9 last]
     blob 5 fields
 
 loadWindow : Stores -> Nat -> Nat ->{IO, Exception, Threads} Bytes
@@ -102,12 +79,10 @@ refresh stores cutoff =
   short = Threads.fork do loadWindow stores cutoff 300
   hour = Threads.fork do loadWindow stores cutoff 3600
   day = Threads.fork do loadWindow stores cutoff 86400
-  logs = Threads.fork do Exception.catch do fetchSamples stores cutoff
-  (entries,gap) = errorGroups (fetchMetrics stores cutoff errorQuery)
-  samples = match !logs with
+  (entries,gap) = match Exception.catch do fetchErrors stores cutoff with
     Right value -> value
-    Left _ -> Samples Map.empty true
-  (Samples items logsPartial) = samples
-  noSample = cases (k,_) -> not (Map.contains k items)
-  errors = pack (List.map (errorBytes samples) entries)
-  Snapshot cutoff (pack [!short,!hour,!day]) false (logsPartial || List.any noSample entries) errors gap
+    Left _ ->
+      printLine "Error summaries unavailable from VictoriaLogs."
+      ([],true)
+  errors = pack (List.map errorBytes entries)
+  Snapshot cutoff (pack [!short,!hour,!day]) false gap errors gap

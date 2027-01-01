@@ -126,7 +126,7 @@ Authenticate the relay like the rest of the application. Allow only known names 
 
 ## How the numbers work
 
-Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. The stored timestamp is the right edge of each interval. All three views use the same cutoff. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
+Each process aggregates by receive time in half-open ten-second intervals. For a noon cutoff the short view contains reports from 11:55:00 up to, but excluding, 12:00:00. VictoriaMetrics stores the interval end for its right-inclusive queries. VictoriaLogs stores the interval start for its end-exclusive queries. All three latency windows and the monthly error totals share the same cutoff. The collector waits seven seconds for storage visibility, then refreshes one shared snapshot per backend.
 
 The dashboard opens one `WatchSnapshots` server stream (`application/connect+proto`). It receives the current snapshot when available and another on every refresh, including idle intervals and stale results. Slow readers skip intermediate snapshots. On disconnection or 30 seconds of silence the browser marks retained data stale and reconnects automatically. Retries back off from one to ten seconds. The unary `GetSnapshot` RPC (`application/proto`) remains available for one-off reads. Both methods use the same cache and [Protobuf contract](proto/telemetry.proto).
 
@@ -138,13 +138,13 @@ The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds bel
 
 The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
 
-**Errors.** `Snapshot.errors` contains one row per service and group ID, sorted by last seen, newest first. VictoriaMetrics sums the counts and takes the earliest and latest occurrence across all collectors for the year ending at the snapshot cutoff. Older occurrences drop out of the total. A group disappears after a year without errors. Latency queries still cover only 5 minutes, 1 hour and 24 hours.
+**Errors.** VictoriaLogs holds one summary for each service and error group seen by a collector in a ten-second interval. It contains the count, first and last occurrence times and the latest example. The example includes the exception type, the sender’s redacted message and up to three frames. Expand a row to see the first occurrence and the example.
 
-Expand a row to see its first occurrence in that year and the latest available example. An example contains the exception type, the sender’s redacted message, up to three frames and a sample time. VictoriaLogs keeps sampled exception details for one year. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest retained example per group. Counts and timestamps stay visible when examples expire or logs are unavailable.
+For the month ending at the cutoff, LogsQL counts distinct interval starts per service, group, collector run and interval count. Multiplying by the count and summing across runs gives the total. Replays of an immutable summary count once. The query also takes the earliest and latest timestamps and selects the example from the latest occurrence. The dashboard sorts `Snapshot.errors` by last seen, newest first. Groups disappear after a month without errors.
 
-**Cost.** Each interval holds at most 8,192 distinct timing bins and error groups combined. At capacity, new keys are dropped and a coverage warning is recorded. A saturated pending sample map flushes at 8,192 groups. Stable names keep the number of stored points tied to occupied ranges and intervals. Continually inventing names increases cost. VictoriaMetrics stores a year of all metrics, including timing bins and collector health. Size both the metrics and log volumes for a full year. Each snapshot queries a year of error summaries and at most a day of timing bins.
+**Cost.** Each interval holds at most 8,192 timing bins and error groups combined. At capacity, the collector drops new keys and marks the affected data incomplete. Keep names stable. Each refresh queries up to a day of timing bins and a full month of error summaries. Exact replay detection uses memory proportional to the number of distinct summaries.
 
-**Failure handling.** Each process gets a fresh run ID. Arrival, idle intervals, successful writes and graceful exits let readers reconstruct membership from shared storage. Missing contributions mark the affected windows as incomplete until the gap is filled or expires. A process lost before its first announcement cannot be detected. A crash can lose the open interval. Database writes have a timeout and no durable retry queue. The service keeps completed summaries and continues reading other collectors. A metrics outage marks the prior snapshot stale. A logs outage marks examples unavailable. Full storage replication is outside this release.
+**Failure handling.** Each process gets a fresh run ID. Arrival, idle intervals, successful writes and graceful exits let readers reconstruct timing coverage. A crash can lose the open interval. Writes have a timeout and no durable retry queue. After a failed error write, a running collector retains the timestamp of the most recent loss and sends a coverage marker when writes resume. If it stops before recovery, that marker can be lost. A partial log query or coverage marker flags error totals as incomplete. During a logs outage the dashboard marks error data unavailable and continues refreshing latency. A metrics outage marks the previous snapshot stale.
 
 ## Configuration
 
@@ -162,7 +162,9 @@ Expand a row to see its first occurrence in that year and the latest available e
 | `VL_WRITE_URL` | `http://127.0.0.1:9428/insert/jsonline` |
 | `VL_QUERY_URL` | `http://127.0.0.1:9428/select/logsql/query` |
 
-Use complete endpoint URLs without query strings. Set `-retentionPeriod=1y` on both VictoriaMetrics and VictoriaLogs. Restart existing local stores with `make stop` followed by `make dev` for the new flags to take effect. Use `-dedup.minScrapeInterval=1ms` for the immutable metrics points and the short query latency offset in the supplied configurations. Distinct collectors have distinct labels. A replay of the same summary uses identical labels and millisecond timestamps. The numeric write format is Prometheus text with discrete scale-4 bins, which permits this explicit replay policy. The publisher and browser protocols both use Protobuf.
+Use complete endpoint URLs without query strings. Keep VictoriaMetrics at `-retentionPeriod=25h` for timing bins and collector health, with `-dedup.minScrapeInterval=1ms` to deduplicate identical replays. Keep VictoriaLogs at `-retentionPeriod=1M` for error summaries. Its [month unit](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/master/lib/flagutil/duration.go#L74-L88) represents a rolling 31 days.
+
+Before restarting existing local stores with `make stop` and `make dev`, back up any history you need. Shorter retention makes older data eligible for deletion. Error totals start with the new summaries. Legacy samples lack counts, and the collector does not import historical error metrics. See [deployment and upgrades](deploy/README.md#retention-and-upgrades).
 
 ## Adding a server stream
 
@@ -174,13 +176,28 @@ Run `make web` to regenerate the PureScript methods. Call `Connect.Client.server
 
 | Command | Evidence |
 | --- | --- |
-| `make test` | Connect framing, Unison decoder, error aggregation and partial results, sampling, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test` | Connect framing, Unison decoder, monthly error bounds, log encoding, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
 | `make test-go`, `make test-python` | Loopback UDP reports checked against the schema with protoc, limits, redaction and shutdown |
 | `make test-browser` | HTTP relay format, duration conversion, privacy, concurrency and failed requests |
-| `make integration` | Disposable native databases and collectors on loopback, latency windows, one-year error totals and examples, late and repeated writes, restart with an empty log store, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
+| `make integration` | Disposable native databases and collectors on loopback, latency windows, monthly error totals and examples, late and repeated writes, restart with an empty metrics store, stale results, two collectors, a crash, graceful drain and streaming interoperability with the official Connect-Web client |
 | `make demo` | End-to-end UDP and browser check on a running development server |
-| `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Benchmark metrics remain for a year. Use a disposable development instance. |
+| `make benchmark` | Five short synthetic workloads on the running default local service. Reports rate, sent and observed counts, process CPU and RSS, disk use, query times and dashboard lag. Use a disposable development instance. |
+| `make benchmark-month` | Timed monthly error queries against disposable native VictoriaLogs, including replay detection, latest example selection and Unison decoding. |
 | `make check-deploy` | Offline rendering of both Compose configurations and Kubernetes resources with Docker Compose and kubectl |
 
 `GET /ready` checks local readiness. The dashboard reports actual data coverage separately. See [the deployment checks](deploy/README.md) for testing a fixed UDP socket through a routing change. For a capacity assessment, measure representative disk growth including background compaction and project it over each store’s retention period. A short benchmark cannot establish a throughput limit or steady disk usage.
+
+### Monthly error benchmark
+
+Run `make benchmark-month` for 12 groups or `make benchmark-month BENCH_GROUPS=48` for the larger workload. Two simulated collectors each produce one summary per group per minute over 31 days. Each summary represents two to six occurrences. Every hundredth interval is replayed. Each query checks the group count, per-group total of 357,120, first and last timestamps, and latest example.
+
+Local results on an 8-core Apple M1 with 16 GiB of RAM and VictoriaLogs v1.57.0 are below. Times include the HTTP request and Unison decoding. The first query follows a store restart with the OS file cache intact. Median and p95 cover the next 20 sequential requests.
+
+| Groups | Unique summaries | Replays | First | Median | p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 89,280 | 894 | 35 ms | 22 ms | 25 ms |
+| 12 | 1,071,360 | 10,728 | 376 ms | 301 ms | 435 ms |
+| 48 | 4,285,440 | 42,912 | 814 ms | 834 ms | 1,089 ms |
+
+All queries finished within the collector’s three-second request timeout. A second run with 12 groups measured 203 ms median and 222 ms p95. These measurements cover one reader on loopback. Concurrent collectors, larger messages and different numbers of active groups can change the result.

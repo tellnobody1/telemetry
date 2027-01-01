@@ -25,16 +25,15 @@ point source timestamp metric labels count =
 
 renderInterval : Text -> Nat -> Interval -> Text
 renderInterval source end data =
-  (Interval bins groups lost malformed) = data
+  (Interval bins _ lost _ malformed) = data
   emit = point source end
   labels svc name = ",svc=\"" ++ svc ++ "\",key=\"" ++ name ++ "\""
   timing = cases
     ((svc,name,b),n) -> emit "bin" (labels svc name ++ ",bin=\"" ++ Nat.toText b ++ "\"") n
-  failure = cases
-    ((svc,name),Occurrences n first last _) ->
-      l = labels svc name
-      Text.join "" [emit "errors" l n, emit "first" l first, emit "last" l last]
-  Text.join "" [Text.join "" (List.map timing (Map.toList bins)), Text.join "" (List.map failure (Map.toList groups)), (if lost > 0 then emit "lost" "" lost else ""), (if malformed > 0 then emit "invalid" "" malformed else "")]
+  Text.join "" [
+    Text.join "" (List.map timing (Map.toList bins)),
+    (if lost > 0 then emit "lost" "" lost else ""),
+    (if malformed > 0 then emit "invalid" "" malformed else "")]
 
 writeMetrics : Stores -> Text ->{IO, Exception, Threads} ()
 writeMetrics stores data =
@@ -44,21 +43,33 @@ writeMetrics stores data =
     _ = post write "text/plain; charset=utf-8" (Body.fromText data)
     ()
 
--- Store only the bounded representative. The sample time is also a decimal
--- field so the browser never needs to infer the timestamp from formatted text.
-renderSample : (Text, Text, Nat, Incident) -> Text
-renderSample = cases
-  (svc,key,ts,Incident kind msg frames) ->
-    date = Json.text (Nat.toText ts)
-    stack = Json.toText (Json.array (List.map Json.text frames))
-    Json.toText (Json.object [("_time",date), ("sample",date), ("source",Json.text "telemetry.v1"),("svc",Json.text svc),("key",Json.text key),("kind",Json.text kind),("_msg",Json.text kind),("detail",Json.text msg),("frames",Json.text stack)])
+-- LogsQL uses [start,end), so stamp each immutable summary at the left edge.
+errorFields : Text -> Nat -> Nat -> [(Text,Json)]
+errorFields run start n =
+  [("source",Json.text "telemetry.errors.v1"),("run",Json.text run),
+   ("_time",Json.text (Nat.toText start)),("n",Json.text (Nat.toText n))]
 
-writeSamples : Stores -> [(Text, Text, Nat, Incident)] ->{IO, Exception, Threads} ()
-writeSamples stores samples =
+renderError : Text -> Nat -> ((Text,Text),Occurrences) -> Text
+renderError run start = cases
+  ((svc,key),Occurrences n first last (Incident kind msg frames)) ->
+    stack = Json.toText (Json.array (List.map Json.text frames))
+    fields = [
+      ("svc",Json.text svc),("key",Json.text key),
+      ("first_seen",Json.text (Nat.toText first)),("last_seen",Json.text (Nat.toText last)),
+      ("kind",Json.text kind),("_msg",Json.text kind),("detail",Json.text msg),("frames",Json.text stack)]
+    Json.toText (Json.object (errorFields run start n List.++ fields))
+
+writeErrors : Stores -> Text -> Nat -> Map (Text,Text) Occurrences -> Optional Nat ->{IO, Exception, Threads} ()
+writeErrors stores run start groups gap =
   (Stores _ _ write _) = stores
-  if List.isEmpty samples then ()
+  rows = List.map (renderError run start) (Map.toList groups)
+  -- A zero-count marker without a service or key flags incomplete coverage.
+  lines = match gap with
+    None -> rows
+    Some t -> Json.toText (Json.object (errorFields run t 0)) +: rows
+  if List.isEmpty lines then ()
   else
-    body = Text.join "\n" (List.map renderSample samples) ++ "\n"
+    body = Text.join "\n" lines ++ "\n"
     _ = post (write ++ "?_stream_fields=source,svc") "application/stream+json" (Body.fromText body)
     ()
 
@@ -83,19 +94,6 @@ asList = cases
 
 tagMetric : Text -> Text -> Text
 tagMetric k expr = "label_set(" ++ expr ++ ",\"part\",\"" ++ k ++ "\")"
-
--- Query errors independently of latency. Bound the range explicitly since
--- physical cleanup can lag behind the configured retention period.
-errorQuery : Text
-errorQuery =
-  part name fn =
-    rollup = fn ++ "_over_time(telemetry_" ++ name ++ "[1y])"
-    tagMetric name (fn ++ " by(svc,key)(" ++ rollup ++ ")")
-  Text.join " or " [
-    part "errors" "sum",
-    part "first" "min",
-    part "last" "max",
-    tagMetric "lost" "sum(sum_over_time(telemetry_lost[1y]))"]
 
 -- All rollups use one explicit cutoff. The presence range includes the
 -- preceding edge, to detect loss on the first interval of a window.
@@ -122,22 +120,45 @@ fetchMetrics stores cutoff query =
     _ -> false
   (partial, asList (required "missing result" (prop "result" data)))
 
-structural type Samples = Samples (Map (Text,Text) (Nat, Incident)) Boolean
+-- Each (service, key, run, interval) has one immutable count n. Count distinct
+-- starts for each n so a replay contributes nothing extra. Carry an entire
+-- example from the latest row through both stages, even on timestamp ties.
+errorQuery : Text
+errorQuery =
+  Text.join " | " [
+    "source:=\"telemetry.errors.v1\"",
+    "stats by (svc,key,run,n) count_uniq(_time) as intervals, min(first_seen) as earliest, max(last_seen) as latest, row_max(last_seen,kind,detail,frames) as example",
+    "math n * intervals as occurrences",
+    "stats by (svc,key) sum(occurrences) as total, min(earliest) as first_seen, max(latest) as last_seen, field_max(latest,example) as sample",
+    "unpack_json from sample",
+    "fields svc,key,total,first_seen,last_seen,kind,detail,frames"]
 
-fetchSamples : Stores -> Nat ->{IO, Exception, Threads} Samples
-fetchSamples stores cutoff =
-  (Stores _ _ _ url) = stores
-  q = "source:=\"telemetry.v1\" | last 1 by (_time) partition by (svc,key) | fields svc,key,sample,kind,detail,frames"
-  response = form url [("query",q),("end",Nat.toText cutoff), ("allow_partial_response","1")]
-  partial = List.any (s -> s != "false") (Headers.getValues "vl-partial-response" (HttpResponse.headers response))
-  decode line =
-    row = Json.fromText line
-    ts = Nat.fromTextOrFail (valueOf "sample" row)
-    require (ts < cutoff) "sample outside snapshot"
+-- The VictoriaLogs retention unit 1M is exactly 31 days.
+errorMonth : Nat
+errorMonth = 31 * 86400
+
+decodeError : Nat -> Text ->{Exception} Optional ((Text,Text),Occurrences)
+decodeError cutoff line =
+  row = Json.fromText line
+  number name = Nat.fromTextOrFail (valueOf name row)
+  total = number "total"
+  if total == 0 then None
+  else
+    first = number "first_seen"
+    last = number "last_seen"
+    require ((first >= cutoff - errorMonth) && (first <= last) && (last < cutoff)) "error outside snapshot"
     frames = List.map asText (asList (Json.fromText (valueOf "frames" row)))
     detail = match prop "detail" row with
       None -> ""
       Some t -> asText t
-    ((valueOf "svc" row,valueOf "key" row),(ts,Incident (valueOf "kind" row) detail frames))
+    sample = Incident (valueOf "kind" row) detail frames
+    Some ((valueOf "svc" row,valueOf "key" row),Occurrences total first last sample)
+
+fetchErrors : Stores -> Nat ->{IO, Exception, Threads} ([((Text,Text),Occurrences)],Boolean)
+fetchErrors stores cutoff =
+  (Stores _ _ _ url) = stores
+  response = form url [("query",errorQuery),("start",Nat.toText (cutoff - errorMonth)),("end",Nat.toText cutoff),("allow_partial_response","1")]
+  partial = List.any (s -> s != "false") (Headers.getValues "vl-partial-response" (HttpResponse.headers response))
   lines = List.filter (s -> s != "") (Text.lines (HttpResponse.bodyText response))
-  Samples (Map.fromList (List.map decode lines)) partial
+  groups = List.filterMap (decodeError cutoff) lines
+  (groups,partial || (List.size groups != List.size lines))
