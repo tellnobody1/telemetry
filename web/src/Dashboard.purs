@@ -1,4 +1,4 @@
-module Dashboard (LatencyFilter(..), initial, received, view) where
+module Dashboard (LatencyFilter(..), LatencySort(..), initial, received, view) where
 
 import Prelude
 import Data.Array as Array
@@ -11,12 +11,13 @@ import Data.Number.Format (toString)
 import Data.String (joinWith)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
+import Foreign.Object as Object
 import Proto.Timestamp (isoFormat)
 import React.Basic (JSX, ReactComponent, element, empty, fragment)
 import React.Basic.DOM (text)
 import React.Basic.DOM as D
 import React.Basic.DOM.Events (target, targetValue)
-import React.Basic.Events (handler)
+import React.Basic.Events (handler, handler_)
 import Web.DOM.Element as Element
 import Wire (ErrorGroup, Latency, Snapshot, Window)
 
@@ -75,7 +76,14 @@ coverageWarning false = empty
 
 data LatencyFilter = All | YellowOrRed | Red
 
-type FilterControl = { selected :: LatencyFilter, select :: LatencyFilter -> Effect Unit }
+data LatencySort = ByOperation | ByP99 Number
+
+derive instance Eq LatencySort
+
+type LatencyControls =
+  { selected :: LatencyFilter, select :: LatencyFilter -> Effect Unit
+  , sort :: LatencySort, setSort :: LatencySort -> Effect Unit
+  }
 
 thresholdUs :: LatencyFilter -> Number
 thresholdUs All = 0.0
@@ -86,7 +94,7 @@ matchesLatency :: LatencyFilter -> Latency -> Boolean
 matchesLatency All _ = true
 matchesLatency selected t = t.count /= "0" && t.p99Us >= thresholdUs selected
 
-latencyFilters :: FilterControl -> JSX
+latencyFilters :: LatencyControls -> JSX
 latencyFilters { selected, select } =
   let
     choices = [ All, YellowOrRed, Red ]
@@ -114,8 +122,8 @@ latencyFilters { selected, select } =
         }
     ]
 
-view :: Boolean -> Effect Unit -> FilterControl -> State -> JSX
-view dark toggleTheme filters { snapshot, failed, updates } = D.main
+view :: Boolean -> Effect Unit -> LatencyControls -> State -> JSX
+view dark toggleTheme controls { snapshot, failed, updates } = D.main
   { className: styles.dashboard
       <> (if dark then " " <> styles.dark else "")
       <> (if updates then " " <> styles.updates else "")
@@ -136,12 +144,12 @@ view dark toggleTheme filters { snapshot, failed, updates } = D.main
       , case snapshot of
           Nothing | failed -> notice "Telemetry unavailable. Retrying automatically."
           Nothing -> D.p { role: "status", children: [ text "Loading telemetry…" ] }
-          Just current -> snapshotView failed filters current
+          Just current -> snapshotView failed controls current
       ]
   }
 
-snapshotView :: Boolean -> FilterControl -> Snapshot -> JSX
-snapshotView failed filters snapshot =
+snapshotView :: Boolean -> LatencyControls -> Snapshot -> JSX
+snapshotView failed controls snapshot =
   let
     windows = Array.sortWith _.seconds snapshot.windows
     missing = map windowLabel (Array.filter _.incomplete windows)
@@ -155,8 +163,8 @@ snapshotView failed filters snapshot =
     , if snapshot.samplesUnavailable && not snapshot.errorsIncomplete then notice "Some error examples are unavailable."
       else empty
     , D.section_
-        [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters filters ] }
-        , latencyTable windows filters.selected
+        [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters controls ] }
+        , latencyTable windows controls
         ]
     , D.section_
         [ D.h2_ [ text "Errors" ]
@@ -165,36 +173,51 @@ snapshotView failed filters snapshot =
     ]
 
 -- Include operations that occur only in an older window.
-latencyTable :: Array Window -> LatencyFilter -> JSX
-latencyTable windows selected =
+latencyTable :: Array Window -> LatencyControls -> JSX
+latencyTable windows { selected, sort, setSort } =
   let
-    cells = Array.concatMap (\w -> map (\x -> { id: Tuple x.service x.operation, seconds: w.seconds, value: x }) w.timings) windows
+    cells = Array.concatMap (\w -> map (\x -> { id: Tuple x.operation x.service, seconds: w.seconds, value: x }) w.timings) windows
     groups = Array.groupBy (\a b -> a.id == b.id) (Array.sortWith _.id cells)
     visible = Array.filter (any (matchesLatency selected <<< _.value)) groups
+    timingAt seconds = map _.value <<< NEA.find (\v -> v.seconds == seconds)
+    p99 seconds group = case timingAt seconds group of
+      Just value | value.count /= "0" -> Just value.p99Us
+      _ -> Nothing
+    -- Stable sorting preserves operation and service order for ties, including missing values.
+    sorted = case sort of
+      ByOperation -> visible
+      ByP99 seconds -> Array.sortBy (flip (comparing (p99 seconds))) visible
     message = if Array.null groups then "No timings reported." else "No operations match this filter."
-    heading w = D.th
-      { scope: "col", key: windowLabel w
-      , children: [ text (windowLabel w), coverageWarning w.incomplete ]
+    direction ByOperation = "ascending"
+    direction (ByP99 _) = "descending"
+    heading column label detail = D.th
+      { scope: "col", key: label
+      , _aria: if column == sort then Object.singleton "sort" (direction column) else Object.empty
+      , children: [ D.button
+          { type: "button", onClick: handler_ (setSort column)
+          , children: [ D.span_ [ text label ], detail ]
+          } ]
       }
+    windowHeading w = heading (ByP99 w.seconds) (windowLabel w) (coverageWarning w.incomplete)
     row group =
       let
-        Tuple service name = (NEA.head group).id
+        id@(Tuple name service) = (NEA.head group).id
         cell w = D.td
           { key: windowLabel w
-          , children: [ maybe (text "—") (timing <<< _.value) (NEA.find (\v -> v.seconds == w.seconds) group) ]
+          , children: [ maybe (text "—") timing (timingAt w.seconds group) ]
           }
       in D.tr
-        { key: show (Tuple service name)
+        { key: show id
         , children: Array.cons (D.th { scope: "row", children: [ text name, meta service ] }) (map cell windows)
         }
   in D.div
     { className: styles.table
     , children:
         [ D.table_
-            [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text "Operation", meta "Service" ] }) (map heading windows)) ]
+            [ D.thead_ [ D.tr_ (Array.cons (heading ByOperation "Operation" (meta "Service")) (map windowHeading windows)) ]
             , D.tbody_ if Array.null visible then
                 [ D.tr_ [ D.td { colSpan: 4, children: [ text message ] } ] ]
-              else map row visible
+              else map row sorted
             ]
         ]
     }

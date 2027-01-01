@@ -2,7 +2,7 @@ module Test.Main (verify) where
 
 import Prelude
 import Connect (ServerStreamMethod(..))
-import Dashboard (LatencyFilter(..), initial, received, view)
+import Dashboard (LatencyFilter(..), LatencySort(..), initial, received, view)
 import Data.Array as Array
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
@@ -32,8 +32,9 @@ verify fixture = do
     Nothing -> throw "Cannot decode the protoc snapshot"
     Just snapshot -> do
       let
-        filters selected = { selected, select: const (pure unit) }
-        filtered selected = renderToStaticMarkup <<< view false (pure unit) (filters selected)
+        controls selected sort = { selected, select: const (pure unit), sort, setSort: const (pure unit) }
+        sorted selected sort = renderToStaticMarkup <<< view false (pure unit) (controls selected sort)
+        filtered selected = sorted selected ByOperation
         render = filtered All
         current = received (Just snapshot) initial
         html = render current
@@ -60,19 +61,33 @@ verify fixture = do
       check (toMaybe (getSnapshot.output.encode snapshot) == Just fixture) "Protobuf round trip changed bytes"
       check (not current.updates && not failed.updates && refreshed.updates) "Animate only after a second valid snapshot"
       check (not (contains (Pattern " dark_") html)
-        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) (filters All) refreshed))) "Expected optional dark theme"
+        && contains (Pattern " dark_") (renderToStaticMarkup (view true (pure unit) (controls All ByOperation) refreshed))) "Expected optional dark theme"
       let
         addTimings w
           | w.seconds == 86400.0 = w { timings = w.timings <>
               [ { service: "billing", operation: "validate", count: "1", p99Us: 300000.0 }
+              , { service: "orders", operation: "audit", count: "1", p99Us: 300000.0 }
               , { service: "billing", operation: "refund", count: "1", p99Us: 3000000.0 }
               , { service: "billing", operation: "empty", count: "0", p99Us: 3000000.0 }
               ] }
           | otherwise = w
-        updated = received (Just (snapshot { windows = map addTimings snapshot.windows })) current
+        updated = received (Just (snapshot { windows = map addTimings snapshot.windows, errors = [] })) current
         yellowOrRed = filtered YellowOrRed updated
         red = filtered Red updated
         noMatch = filtered Red current
+        checkOrder selected sort expected = do
+          let
+            result = sorted selected sort updated
+            rows = Array.drop 1 (split (Pattern "<th scope=\"row\">") result)
+            names = Array.mapMaybe (Array.head <<< split (Pattern "<")) rows
+            direction = if sort == ByOperation then "ascending" else "descending"
+          check (names == expected) ("Unexpected operation order " <> show names)
+          check (Array.length (split (Pattern "aria-sort=") result) == 2
+            && contains (Pattern ("aria-sort=\"" <> direction <> "\"")) result) "Expected one active sort header"
+      checkOrder All ByOperation [ "audit", "empty", "pay", "pay", "refund", "validate" ]
+      checkOrder All (ByP99 300.0) [ "pay", "audit", "empty", "pay", "refund", "validate" ]
+      checkOrder All (ByP99 86400.0) [ "refund", "audit", "validate", "pay", "pay", "empty" ]
+      checkOrder YellowOrRed (ByP99 3600.0) [ "pay", "audit", "refund", "validate" ]
       for_ [ "<select ", "<selectedcontent>", "Filter p99 latency in any window", "≥ 300 ms", "≥ 3 s"
            , "validate", "1 s", "100 ms", "10 ms" ] \part ->
         check (contains (Pattern part) yellowOrRed) ("Missing filtered content " <> part)

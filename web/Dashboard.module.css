@@ -199,6 +199,48 @@ body {
   background: light-dark(#eef2f6, #222e3e);
 }
 
+.table thead th:has(button) {
+  position: relative;
+}
+
+.table thead button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.table thead button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.table thead th:has(button:hover) {
+  background: light-dark(#e2e9f0, #2b3b50);
+}
+
+.table thead button:focus-visible {
+  outline: none;
+}
+
+.table thead th:has(button:focus-visible) {
+  outline: 2px solid light-dark(#06579e, #8cc7ff);
+  outline-offset: -2px;
+}
+
+.table [aria-sort="ascending"] button > span:first-child::after {
+  content: " ↑";
+}
+
+.table [aria-sort="descending"] button > span:first-child::after {
+  content: " ↓";
+}
+
 .table tbody tr {
   border-top: 1px solid light-dark(#d9dfe6, #344256);
 }
@@ -294,6 +336,7 @@ body {
   .table th:first-child {
     position: sticky;
     left: 0;
+    z-index: 1;
     background: light-dark(#eef2f6, #222e3e);
   }
 

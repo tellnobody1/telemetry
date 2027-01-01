@@ -138,6 +138,8 @@ The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds bel
 
 The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
 
+The p99 table starts in alphabetical order by operation, then service. Click a time window to show the highest p99 first, using the unrounded values. Ties keep alphabetical order and missing values come last. Click **Operation** to restore the default order. Clicking the active column again leaves the order unchanged. The selected sort stays active across filters and live updates.
+
 **Errors.** Redis keeps one hash per service and error group. Its count starts at the first occurrence and keeps growing while the group is active. Every new last-seen timestamp moves expiry to 31 days after that occurrence. After 31 days of inactivity Redis deletes the group. The next occurrence starts a new count. Expanding a row shows the first occurrence and the latest redacted exception type, message and up to three frames.
 
 Every ten seconds each collector sends a count and timestamps for each group it saw. The [Redis update](backend/record.lua) adds counts atomically across collectors. It keeps the earliest timestamp and only replaces the example when last seen advances. Each collector writes in order and gets a unique run ID. Redis remembers the newest interval per run on the group to ignore duplicate writes. These fields also expire after 31 days. The dashboard sorts `Snapshot.errors` by last seen, newest first.

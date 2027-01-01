@@ -10,6 +10,7 @@ package:
     - effect
     - exceptions
     - foldable-traversable
+    - foreign-object
     - js-date
     - maybe
     - numbers
