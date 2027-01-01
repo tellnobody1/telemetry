@@ -1,7 +1,0 @@
-#!/bin/sh
-# Keep codebases and Share state isolated from any interactive UCM installation.
-set -eu
-export HOME="$PWD/.build/home"
-export XDG_DATA_HOME="$HOME/share" XDG_CONFIG_HOME="$HOME/config"
-mkdir -p "$HOME"
-exec .build/ucm/unison/unison -C "${UCM_DB:-.build/code}" "$@"

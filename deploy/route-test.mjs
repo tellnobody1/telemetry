@@ -1,11 +1,9 @@
 "use strict"
 
 // Use the same descriptors as the browser. No SDK or separate generated code.
-const web = import.meta.dir + "/../web"
-const proto = name => import(Bun.resolveSync("@bufbuild/protobuf" + name, web))
-const { create, createFileRegistry, fromBinary, toBinary } = await proto("")
-const { FileDescriptorSetSchema } = await proto("/wkt")
-const descriptors = await Bun.file(web + "/.build/telemetry.pb").bytes()
+import { create, createFileRegistry, fromBinary, toBinary } from "@bufbuild/protobuf"
+import { FileDescriptorSetSchema } from "@bufbuild/protobuf/wkt"
+const descriptors = await Bun.file(import.meta.dir + "/../.build/telemetry.pb").bytes()
 const registry = createFileRegistry(fromBinary(FileDescriptorSetSchema, descriptors))
 const Report = registry.getMessage("telemetry.v1.Report")
 const Snapshot = registry.getMessage("telemetry.v1.Snapshot")

@@ -3,11 +3,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-[ -r web/.build/telemetry.pb ] || { echo "Run make web first" >&2; exit 1; }
+[ -r .build/telemetry.pb ] || { echo "Run make web first" >&2; exit 1; }
 if command -v lsof >/dev/null; then
-  pid=$(lsof -nP -a -c unisonrt -iUDP:8125 -t || true)
+  pid=$(lsof -nP -a -c bun -iUDP:8125 -t || true)
 else
-  pid=$(pgrep -f 'unisonrt .*\.build/main\.uc$' || true)
+  pid=$(pgrep -f 'bun .*\.build/collector\.mjs$' || true)
 fi
 case "$pid" in
   ''|*[!0-9]*) echo 'Start a single local collector on UDP 8125 first' >&2; exit 1 ;;

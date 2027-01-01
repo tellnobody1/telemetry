@@ -1,8 +1,9 @@
 .DEFAULT_GOAL := help
 .PHONY: help setup backend web build dev start run stores stop status demo test integration benchmark check-deploy
 .PHONY: java test-java test-go test-python test-browser
-SOURCES := $(wildcard backend/*.u) backend/record.lua
-RUNTIME := .build/ucm/unison/unisonrt
+.PHONY: proto purs
+export PATH := $(CURDIR)/node_modules/.bin:$(PATH)
+PROTO := proto/telemetry.proto
 
 help:
 	@printf '%s\n' \
@@ -12,8 +13,10 @@ help:
 	  'make stop         Drain the background collector and stop native stores' \
 	  'make status       Check background collector and native stores' \
 	  'make build        Compile both backend and frontend' \
+	  'make backend      Bundle the PureScript collector for Bun' \
+	  'make web          Bundle the dashboard and static assets' \
 	  'make run          Start the backend with configured store URLs' \
-	  'make test         Unison unit checks and PureScript fixture tests' \
+	  'make test         Collector and dashboard tests with protoc fixtures' \
 	  'make java         Build the Java UDP client JAR' \
 	  'make test-java    Test the Java client over loopback UDP' \
 	  'make test-go      Test the Go client over loopback UDP' \
@@ -23,16 +26,25 @@ help:
 	  'make benchmark    Measure the running local dev service' \
 	  'make check-deploy Render optional deployment configs'
 
-setup: .build/code/.installed
-.build/code/.installed: scripts/setup.sh scripts/ucm
-	./scripts/setup.sh
+setup:
+	bun install --frozen-lockfile
+	bun node_modules/.bin/spago fetch
 
-backend: .build/main.uc
-.build/main.uc: $(SOURCES) .build/code/.installed scripts/compile.sh
-	./scripts/compile.sh
+proto: setup
+	mkdir -p .build
+	protoc -Iproto --fatal_warnings --include_imports --descriptor_set_out=.build/telemetry.pb $(PROTO)
+	bun scripts/generate.mjs
 
-web:
-	$(MAKE) -C web build
+purs: proto
+	bun node_modules/.bin/spago build
+	bun node_modules/.bin/purs-backend-es build --int-tags
+
+backend: purs
+	bun build backend/main.js --target=bun --loader .lua:text --outfile=.build/collector.mjs
+
+web: purs
+	./node_modules/.bin/esbuild web/app.js --bundle --format=esm --target=es2022 --minify --outdir=web/dist
+	cp web/index.html web/dist/
 
 build: backend web
 
@@ -60,12 +72,13 @@ status:
 demo:
 	./scripts/demo.sh
 
-.build/verify.uc: $(SOURCES) tests/verify.u .build/code/.installed scripts/compile.sh
-	./scripts/compile.sh verify
-
-test: .build/verify.uc
-	$(RUNTIME) .build/verify.uc
-	$(MAKE) -C web test
+test: purs
+	protoc -Iproto --encode=telemetry.v1.Report $(PROTO) < backend/test/report.textproto > .build/report.bin
+	protoc -Iproto --encode=telemetry.v1.Snapshot $(PROTO) < web/test/snapshot.textproto > .build/snapshot.bin
+	@set -e; for dir in output output-es; do \
+	  bun --loader .lua:text -e '(await import("./'$$dir'/Test.Backend/index.js")).verify(await Bun.file(".build/report.bin").bytes())()'; \
+	  bun -e '(await import("./'$$dir'/Test.Main/index.js")).verify(await Bun.file(".build/snapshot.bin").bytes())()'; \
+	done
 
 java:
 	$(MAKE) -C clients/java

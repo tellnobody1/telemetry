@@ -1,0 +1,2 @@
+service: "foo"
+timing { operation: "bar" duration_us: 2026 }

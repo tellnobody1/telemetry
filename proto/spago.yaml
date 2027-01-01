@@ -1,0 +1,9 @@
+package:
+  name: telemetry-wire
+  build:
+    strict: true
+  dependencies:
+    - connectrpc
+    - nullable
+    - prelude
+    - protobuf

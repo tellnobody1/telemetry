@@ -1,0 +1,38 @@
+package:
+  name: telemetry-collector
+  build:
+    strict: true
+  dependencies:
+    - aff
+    - aff-promise
+    - argonaut-codecs
+    - argonaut-core
+    - arrays
+    - avar
+    - connectrpc
+    - console
+    - control
+    - datetime
+    - effect
+    - either
+    - exceptions
+    - foldable-traversable
+    - foreign-object
+    - integers
+    - maybe
+    - now
+    - nullable
+    - numbers
+    - ordered-collections
+    - parallel
+    - prelude
+    - protobuf
+    - refs
+    - strings
+    - tailrec
+    - telemetry-wire
+    - tuples
+  test:
+    strict: true
+    main: Test.Backend
+    dependencies: []

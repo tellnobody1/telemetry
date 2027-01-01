@@ -1,5 +1,5 @@
 {
-  "name": "telemetry-dashboard",
+  "name": "telemetry",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.5.0",

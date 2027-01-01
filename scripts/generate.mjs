@@ -6,4 +6,9 @@ const codegen = name => import(`../.spago/p/${name}/${packages[name].rev}/codege
 const { readSchema, generate } = await codegen("protobuf")
 const { connect } = await codegen("connectrpc")
 const { schema } = readSchema(".build/telemetry.pb", "telemetry.proto")
-await Bun.write("src/Wire.purs", generate(schema, { moduleName: "Wire", service: connect }))
+const source = generate(schema, { moduleName: "Wire", service: connect })
+await Bun.write("proto/src/Wire.purs", source)
+
+// Older builds left a second copy of module Wire in the dashboard package.
+const previous = Bun.file("web/src/Wire.purs")
+if (await previous.exists() && await previous.text() === source) await previous.delete()

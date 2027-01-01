@@ -20,6 +20,7 @@ package:
     - react-basic-hooks
     - refs
     - strings
+    - telemetry-wire
     - tuples
     - web-dom
     - web-html
@@ -29,13 +30,3 @@ package:
     main: Test.Main
     dependencies:
       - nullable
-workspace:
-  packageSet:
-    registry: 88.0.1
-  extraPackages:
-    connectrpc:
-      git: https://github.com/tellnobody1/purescript-connectrpc.git
-      ref: cb5c8604f706a9f9964ac68e27ae7534ab3b21c8
-    protobuf:
-      git: https://github.com/zero-deps/purescript-protobuf.git
-      ref: 82786282d9cc46f747f527b1d8090c98459d4e64

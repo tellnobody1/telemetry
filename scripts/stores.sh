@@ -79,8 +79,12 @@ manage_store() {
       if ! owned; then
         if [[ $name == metrics ]] && healthy; then echo "$url already in use" >&2; return 1; fi
         mkdir -p "$dir/data/$name"
+        # Put background stores in their own process groups. Ctrl-C must
+        # reach the foreground collector while both stores can still write.
+        if [[ -t 0 ]]; then set -m; fi
         nohup "$exe" "$@" < /dev/null > "$name.log" 2>&1 &
         pid=$!
+        set +m
         printf '%s\n' "$pid" > "$pidfile"
       fi
       for _ in {1..100}; do

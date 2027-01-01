@@ -1,7 +1,11 @@
 .build/
 .DS_Store
-*.uc
-*.output.md
 .env
-.unisonHistory
 __pycache__/
+node_modules/
+.spago/
+output/
+output-es/
+dist/
+proto/src/Wire.purs
+.unisonHistory

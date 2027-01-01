@@ -59,10 +59,9 @@ send 4 1 slow
 expect_snapshot "$a" 100 1000 0
 expect_snapshot "$b" 100 1000 0
 
-# Crash only the second launcher's verified single child, bypassing its drain.
-child=$(pgrep -P "$second")
-[[ $child =~ ^[1-9][0-9]*$ && $(ps -p "$child" -o ppid= | tr -d ' ') == "$second" ]]
-kill -KILL "$child"
+# The launcher execs the collector. Kill only the process we just started.
+[[ $(ps -ww -p "$second" -o command=) == "bun $PWD/.build/collector.mjs" ]]
+kill -KILL "$second"
 wait "$second" || true
 second=''
 send 3 3 fast

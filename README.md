@@ -1,10 +1,10 @@
 # Telemetry
 
-See the most recent errors first and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A Unison service receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
+See the most recent errors first and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A PureScript collector running on Bun receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
 
 ## Run locally
 
-Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Bash, Make, curl, tar, Git, a SHA-256 utility, [Bun](https://bun.sh/) 1.5 and [protoc](https://protobuf.dev/installation/) 37 or newer with its standard includes. Install Redis 7.4 or newer with `redis-server` and `redis-cli` on your path. Integration tests also use jq and pgrep. The first build requires network access.
+Use macOS on Apple Silicon or 64-bit Linux (x86-64 or ARM64). The build needs Bash, Make, curl, tar, Git, a SHA-256 utility, [Bun](https://bun.sh/) 1.5 and [protoc](https://protobuf.dev/installation/) 37 or newer with its standard includes. Install Redis 7.4 or newer with `redis-server` and `redis-cli` on your path. Integration tests also use jq. The first build requires network access.
 
 ```sh
 make dev
@@ -12,9 +12,9 @@ make dev
 
 Open [the dashboard](http://127.0.0.1:8080/). In another terminal, run `make demo` to send eight timing reports and three instances of one error. Watch for `demo.checkout` after the current interval closes. Allow about 7–17 seconds for the interval to close and the data to become visible, plus query and network time. Delayed database writes may take another refresh.
 
-Press Ctrl-C to flush the foreground collector. Alternatively, `make start` runs the whole stack in the background on the default loopback ports. Use `make status` to check it and `make stop` to drain the background collector and stop both databases. Their data stays under `.build/stores/data/` for the next run.
+Press Ctrl-C to flush the foreground collector, then run `make stop` to stop both databases. Alternatively, `make start` runs the whole stack in the background on the default loopback ports. Use `make status` to check it and `make stop` to drain the background collector and stop both databases. Their data stays under `.build/stores/data/` for the next run.
 
-Development runs directly on the host. The build fetches checksum-pinned Unison 2.0.2 and VictoriaMetrics releases into `.build/`. Local development starts a dedicated Redis process on loopback port 6380. It keeps a separate Unison codebase there and installs PureScript tooling under `web/`. No system Unison installation, Docker daemon or Node.js runtime is required. See [deployment](deploy/README.md) for the optional single-server Compose package, distributed Compose with Envoy and Kubernetes.
+The collector and dashboard share a Spago workspace, pinned dependencies and generated Protobuf bindings. Bun installs the tools at the repository root and runs the bundled collector. Local development fetches the checksum-pinned VictoriaMetrics release into `.build/` and starts a dedicated Redis process on loopback port 6380. See [deployment](deploy/README.md) for the optional single-server Compose package, distributed Compose with Envoy and Kubernetes.
 
 ## Send a report
 
@@ -130,7 +130,7 @@ Each process aggregates by receive time in half-open ten-second intervals. For a
 
 The dashboard opens one `WatchSnapshots` server stream (`application/connect+proto`). It receives the current snapshot when available and another on every refresh, including idle intervals and stale results. Slow readers skip intermediate snapshots. On disconnection or 30 seconds of silence the browser marks retained data stale and reconnects automatically. Retries back off from one to ten seconds. The unary `GetSnapshot` RPC (`application/proto`) remains available for one-off reads. Both methods use the same cache and [Protobuf contract](proto/telemetry.proto).
 
-**Latency.** Positive durations use 16 logarithmic bins per factor of two. Zero has its own bin. VictoriaMetrics sums counts by service, operation and bin across all collectors and matching intervals. Unison selects rank `ceil(0.99 × count)` from those totals and returns the rounded geometric bin center. This keeps the estimate within ±5% of the received values, even with unequal collector volumes. Empty windows omit the timing. Raw durations never enter storage.
+**Latency.** Positive durations use 16 logarithmic bins per factor of two. Zero has its own bin. VictoriaMetrics sums counts by service, operation and bin across all collectors and matching intervals. The collector selects rank `ceil(0.99 × count)` from those totals and returns the rounded geometric bin center. This keeps the estimate within ±5% of the received values, even with unequal collector volumes. Empty windows omit the timing. Raw durations never enter storage.
 
 Double-click the dashboard background to switch between light and dark themes. The dashboard saves your choice in the browser’s local storage and defaults to light if no saved theme is available.
 
@@ -148,7 +148,7 @@ Every ten seconds each collector sends a count and timestamps for each group it 
 
 ## Configuration
 
-`make build` compiles both components. `make run` runs the collector against existing databases. Use `make web` to rebuild just the static assets. The local server serves them directly. The deployment packages use Caddy for the same origin.
+`make build` compiles both components. `make backend` bundles the collector and its Redis script into `.build/collector.mjs`. `make run` runs the collector against existing databases. Use `make web` to rebuild just the static assets. The local server serves them directly. The deployment packages use Caddy for the same origin.
 
 | Environment variable | Local default |
 | --- | --- |
@@ -164,19 +164,19 @@ Every ten seconds each collector sends a count and timestamps for each group it 
 
 Use complete VictoriaMetrics endpoint URLs without query strings. Keep `-retentionPeriod=25h` for timing bins and collector health, with `-dedup.minScrapeInterval=1ms` to deduplicate identical replays.
 
-Point all collectors at the same dedicated Redis instance on a trusted private network. Redis uses a persistent volume and append-only storage with a one-second sync interval. The collector uses plain TCP without authentication. The native setup binds both stores to loopback. When upgrading, stop the previous services before starting the new ones. Error totals start fresh in Redis. See [deployment and upgrades](deploy/README.md#retention-and-upgrades).
+Point all collectors at the same dedicated Redis instance on a trusted private network. Redis uses a persistent volume and append-only storage with a one-second sync interval. The collector uses plain TCP without authentication. The native setup binds both stores to loopback. The PureScript collector reads the existing Redis hashes and VictoriaMetrics series. Keep both stores and their data when replacing the collector. See [deployment and upgrades](deploy/README.md#retention-and-upgrades).
 
 ## Adding a server stream
 
-Declare an RPC returning `stream` in the contract. In the corresponding POST route, pass the request size limit, decoder, encoder and handler to [`Connect.serverStream`](backend/connect.u). The handler sends each result through the supplied callback and returns `None` on success or a Connect error code on failure. The adapter handles framing and deadlines. Use interruptible waits such as `Threads.read` so a disconnect cancels the handler.
+Declare an RPC returning `stream` in the contract and run `make proto` to regenerate the shared PureScript methods. Use the generated method path in [the HTTP router](backend/src/Http.purs). Validate one framed request, produce one response per stream pull and end with a Connect terminal envelope. Use cancellable waits like [the snapshot subscription](backend/src/Snapshots.purs) so a disconnect or deadline releases the reader.
 
-Run `make web` to regenerate the PureScript methods. Call `Connect.Client.serverStream` with the generated method, input and a callback for each result. Cancel the subscription fiber to abort the request. The client supports uncompressed binary envelopes smaller than 64 MiB.
+Call `Connect.Client.serverStream` with the generated method, input and a callback for each result. Cancel the subscription fiber to abort the request. The client supports uncompressed binary envelopes smaller than 64 MiB.
 
 ## Verification
 
 | Command | Evidence |
 | --- | --- |
-| `make test` | Connect framing, Unison decoder, Redis protocol and error decoding, p99 boundaries, coverage, and normal and optimized PureScript builds against a protoc fixture |
+| `make test` | Normal and optimized PureScript builds, protoc report and snapshot fixtures, Connect framing, UDP validation, Redis decoding, p99 boundaries, capacity and coverage |
 | `make test-java` | Java UDP client, Protobuf field presence, duration limits, redaction, UTF-8 truncation and shutdown |
 | `make test-go`, `make test-python` | Loopback UDP reports checked against the schema with protoc, limits, redaction and shutdown |
 | `make test-browser` | HTTP relay format, duration conversion, privacy, concurrency and failed requests |

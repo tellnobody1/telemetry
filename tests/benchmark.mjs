@@ -1,10 +1,8 @@
 "use strict"
 
-const web = import.meta.dir + "/../web"
-const proto = name => import(Bun.resolveSync("@bufbuild/protobuf" + name, web))
-const { create, createFileRegistry, fromBinary, toBinary } = await proto("")
-const { FileDescriptorSetSchema } = await proto("/wkt")
-const schema = createFileRegistry(fromBinary(FileDescriptorSetSchema, await Bun.file(web + "/.build/telemetry.pb").bytes()))
+import { create, createFileRegistry, fromBinary, toBinary } from "@bufbuild/protobuf"
+import { FileDescriptorSetSchema } from "@bufbuild/protobuf/wkt"
+const schema = createFileRegistry(fromBinary(FileDescriptorSetSchema, await Bun.file(import.meta.dir + "/../.build/telemetry.pb").bytes()))
 const Report = schema.getMessage("telemetry.v1.Report")
 const Snapshot = schema.getMessage("telemetry.v1.Snapshot")
 const pid = Bun.argv[2]

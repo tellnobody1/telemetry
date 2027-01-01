@@ -1,8 +1,47 @@
 {
   "workspace": {
     "packages": {
+      "telemetry-collector": {
+        "path": "backend",
+        "core": {
+          "dependencies": [
+            "aff",
+            "aff-promise",
+            "argonaut-codecs",
+            "argonaut-core",
+            "arrays",
+            "avar",
+            "connectrpc",
+            "console",
+            "control",
+            "datetime",
+            "effect",
+            "either",
+            "exceptions",
+            "foldable-traversable",
+            "foreign-object",
+            "integers",
+            "maybe",
+            "now",
+            "nullable",
+            "numbers",
+            "ordered-collections",
+            "parallel",
+            "prelude",
+            "protobuf",
+            "refs",
+            "strings",
+            "tailrec",
+            "telemetry-wire",
+            "tuples"
+          ]
+        },
+        "test": {
+          "dependencies": []
+        }
+      },
       "telemetry-dashboard": {
-        "path": "./",
+        "path": "web",
         "core": {
           "dependencies": [
             "aff",
@@ -22,6 +61,7 @@
             "react-basic-hooks",
             "refs",
             "strings",
+            "telemetry-wire",
             "tuples",
             "web-dom",
             "web-html",
@@ -32,6 +72,20 @@
           "dependencies": [
             "nullable"
           ]
+        }
+      },
+      "telemetry-wire": {
+        "path": "proto",
+        "core": {
+          "dependencies": [
+            "connectrpc",
+            "nullable",
+            "prelude",
+            "protobuf"
+          ]
+        },
+        "test": {
+          "dependencies": []
         }
       }
     },
@@ -837,6 +891,20 @@
         "tuples",
         "unfoldable",
         "unsafe-coerce"
+      ]
+    },
+    "avar": {
+      "type": "registry",
+      "version": "5.0.1",
+      "integrity": "sha256-8V4SxF4TIWZ9Ik1P4lPzIRUAZeFBe8w5WA2VcCEKsIk=",
+      "dependencies": [
+        "aff",
+        "effect",
+        "either",
+        "exceptions",
+        "functions",
+        "maybe",
+        "prelude"
       ]
     },
     "b64": {

@@ -7,7 +7,10 @@ launcher="$PWD/scripts/run.sh"
 pid=''
 if [[ -r $file ]]; then read -r pid < "$file" || true; fi
 owned() {
-  [[ $pid =~ ^[1-9][0-9]*$ ]] && [[ $(ps -ww -p "$pid" -o command=) == "/bin/sh $launcher" ]]
+  local command
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  command=$(ps -ww -p "$pid" -o command=) || return 1
+  [[ $command == "bun $PWD/.build/collector.mjs" || $command == "/bin/sh $launcher" ]]
 }
 url=http://127.0.0.1:8080
 ready() {

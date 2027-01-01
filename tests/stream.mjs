@@ -3,13 +3,11 @@
 import assert from "node:assert/strict"
 
 // Use the official client with protoc's original descriptors, independently of the dashboard.
-const web = import.meta.dir + "/../web"
-const load = name => import(Bun.resolveSync(name, web))
-const { create, createFileRegistry, fromBinary, toBinary } = await load("@bufbuild/protobuf")
-const { FileDescriptorSetSchema } = await load("@bufbuild/protobuf/wkt")
-const { Code, ConnectError, createClient } = await load("@connectrpc/connect")
-const { createConnectTransport } = await load("@connectrpc/connect-web")
-const registry = createFileRegistry(fromBinary(FileDescriptorSetSchema, await Bun.file(web + "/.build/telemetry.pb").bytes()))
+import { create, createFileRegistry, fromBinary, toBinary } from "@bufbuild/protobuf"
+import { FileDescriptorSetSchema } from "@bufbuild/protobuf/wkt"
+import { Code, ConnectError, createClient } from "@connectrpc/connect"
+import { createConnectTransport } from "@connectrpc/connect-web"
+const registry = createFileRegistry(fromBinary(FileDescriptorSetSchema, await Bun.file(import.meta.dir + "/../.build/telemetry.pb").bytes()))
 const dashboard = registry.getService("telemetry.v1.Dashboard")
 const report = registry.getMessage("telemetry.v1.Report")
 const [port, service] = Bun.argv.slice(2)
@@ -32,6 +30,17 @@ assert.equal(await status(headers, "application/proto"), 415)
 const wireError = code => error => error instanceof ConnectError && error.isWireError && error.code === code
 const malformed = client((url, init) => fetch(url, { ...init, body: new Uint8Array([0, 0, 0, 0, 1]) }))
 await assert.rejects(malformed.watchSnapshots({}, { headers, timeoutMs: 5000 }).next(), wireError(Code.InvalidArgument))
+for (const [name, value, code] of [
+  ["Connect-Protocol-Version", "2", Code.InvalidArgument],
+  ["Connect-Timeout-Ms", "-1", Code.InvalidArgument],
+  ["Connect-Content-Encoding", "gzip", Code.Unimplemented]
+]) {
+  const invalid = client((url, init) => {
+    init.headers.set(name, value)
+    return fetch(url, init)
+  })
+  await assert.rejects(invalid.watchSnapshots({}, { headers, timeoutMs: 5000 }).next(), wireError(code))
+}
 
 // Override only the server's deadline so a local timer cannot satisfy the assertion.
 const deadline = ms => client((url, init) => {
@@ -61,9 +70,14 @@ try {
   const first = await read()
   assert.equal(first.stale, false)
   const socket = await Bun.udpSocket({ hostname: "127.0.0.1", port: 0 })
+  const failure = { groupId: "read.timeout", exceptionType: "Timeout", exceptionMessage: "Wait\r\nexpired", frames: ["read", "调用"] }
   try {
-    const payload = { case: "timing", value: { operation: "charge", durationUs: 1000 } }
-    assert(socket.send(toBinary(report, create(report, { service, payload })), Number(port), "127.0.0.1"))
+    for (const payload of [
+      { case: "failure", value: failure },
+      { case: "timing", value: { operation: "charge", durationUs: 1000 } }
+    ]) {
+      assert(socket.send(toBinary(report, create(report, { service, payload })), Number(port), "127.0.0.1"))
+    }
   } finally {
     socket.close()
   }
@@ -72,6 +86,10 @@ try {
   while (!fresh.windows[0].timings.some(t => t.service === service)) fresh = await read()
   assert(fresh.cutoffUnix > first.cutoffUnix)
   assert.equal(fresh.stale, false)
+  const group = fresh.errors.find(error => error.service === service && error.groupId === failure.groupId)
+  assert.equal(group?.count, "1")
+  assert.equal(group.exceptionMessage, failure.exceptionMessage)
+  assert.deepEqual(group.frames, failure.frames)
   for (const window of fresh.windows) {
     assert.equal(window.timings.find(t => t.service === service && t.operation === "charge")?.count, "1")
   }

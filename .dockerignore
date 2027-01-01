@@ -1,9 +1,14 @@
 **
-!.build/main.uc
+!.build/collector.mjs
+!package.json
+!bun.lock
+!spago.yaml
+!spago.lock
 !Makefile
 !scripts/
 !backend/
 !proto/
+proto/src/Wire.purs
 !web/
 web/.build/
 web/.spago/

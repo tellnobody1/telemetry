@@ -11,7 +11,7 @@ Use trusted private networks. These examples provide no TLS or application authe
 
 Redis uses a persistent volume at `/data` and an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) with `appendfsync everysec`. Keep the volume across restarts. A crash can lose roughly one second of Redis writes. Losing the volume loses the error history unless you restore a backup. Size memory for active groups and disk for the append-only file and rewrites. Collectors need no persistent volume.
 
-Start Redis before upgrading the collectors and web assets. Error totals start with the first writes to Redis. The collector does not import previous error history. During a rolling upgrade only upgraded collectors contribute to the new totals. After all collectors switch, retire the old log services and retain any history you need separately.
+The PureScript collector runs on Bun and uses the existing Redis hashes, expiry rules and VictoriaMetrics series. Keep the stores and volumes running during a collector upgrade. Send SIGTERM and allow the collector to flush its current interval before replacing it. Deployments migrating from log-based storage still need to provision Redis first. Earlier logs are not imported into Redis.
 
 ## Single server
 
@@ -45,7 +45,7 @@ that value after authentication. Missing or incorrect tokens get a 404.
 
 ### Standalone Compose
 
-Use Docker Compose 2.23.1 or later. Build the Unison program and browser bundle before the container images.
+Use Docker Compose 2.23.1 or later. Build the PureScript collector and dashboard bundles before the container images.
 
 ```sh
 make build

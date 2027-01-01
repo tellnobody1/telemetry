@@ -1,6 +1,6 @@
 "use strict"
 
-import styles from "../../Dashboard.module.css"
+import styles from "../../web/Dashboard.module.css"
 
 export { styles }
 

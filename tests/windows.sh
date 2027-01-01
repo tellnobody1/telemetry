@@ -19,6 +19,8 @@ request() { curl -fsS --noproxy '*' --max-time 5 "$@"; }
 for _ in 1 2; do
   bucket 1200 B 266 99 | request "$VM_WRITE_URL" --data-binary @-
 done
+# Finish the historical backfill before the collector's first cached query.
+request -X POST "http://127.0.0.1:$metrics/internal/force_flush"
 
 key='telemetry:error:fixture|charge'
 month=$((31 * 86400))
