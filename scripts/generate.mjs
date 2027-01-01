@@ -9,6 +9,9 @@ const { schema } = readSchema(".build/telemetry.pb", "telemetry.proto")
 const source = generate(schema, { moduleName: "Wire", service: connect })
 await Bun.write("proto/src/Wire.purs", source)
 
-// Older builds left a second copy of module Wire in the dashboard package.
+// The old dashboard generated its own Wire module. The schema may have
+// changed since that build, so the two generated files can differ.
 const previous = Bun.file("web/src/Wire.purs")
-if (await previous.exists() && await previous.text() === source) await previous.delete()
+if (await previous.exists() && (await previous.text()).startsWith("-- Generated from telemetry.proto.\nmodule Wire where\n")) {
+  await previous.delete()
+}
