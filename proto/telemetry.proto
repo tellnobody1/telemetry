@@ -29,13 +29,16 @@ message Snapshot {
   repeated Window windows = 2;
   bool stale = 3;
   bool samples_unavailable = 4;
+  // Cumulative through the cutoff, one per (service, group_id).
+  repeated ErrorGroup errors = 5;
+  bool errors_incomplete = 6;
 }
 
 message Window {
   uint32 seconds = 1;
   repeated Latency timings = 2;
-  // Only the 86400-second window carries totals, one per (service, group_id).
-  repeated ErrorGroup errors = 3;
+  reserved 3;
+  reserved errors;
   bool incomplete = 4;
 }
 

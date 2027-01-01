@@ -160,7 +160,7 @@ snapshotView failed filters snapshot =
         ]
     , D.section_
         [ D.h2_ [ text "Errors" ]
-        , maybe empty errorTable (Array.find (\w -> w.seconds == 86400.0) windows)
+        , errorTable snapshot.errors snapshot.errorsIncomplete
         ]
     ]
 
@@ -222,8 +222,8 @@ timing { count, p99Us } = fragment
   , meta (count <> if count == "1" then " timing" else " timings")
   ]
 
-errorTable :: Window -> JSX
-errorTable { errors, incomplete } =
+errorTable :: Array ErrorGroup -> Boolean -> JSX
+errorTable errors incomplete =
   let
     newestFirst a b = compare b.lastUnix a.lastUnix
     row group = D.tr
@@ -240,7 +240,7 @@ errorTable { errors, incomplete } =
         [ D.table_
             [ D.thead_ [ D.tr_
                 [ D.th { scope: "col", children: [ text "Error group", meta "Service" ] }
-                , D.th { scope: "col", children: [ text "Total count", meta "Last 24 hours", coverageWarning incomplete ] }
+                , D.th { scope: "col", children: [ text "Total count", coverageWarning incomplete ] }
                 , D.th { scope: "col", children: [ text "Last seen ↓" ] }
                 ] ]
             , D.tbody_ if Array.null errors then

@@ -34,14 +34,15 @@ expect_snapshot() {
          {gsub(/"/,"",$2)}
          $1 == "stale:" && $2 == "true" {bad=1}
          $1 == "seconds:" {w=$2}
+         $1 == "errors" {w=0}
          $1 == "service:" {ours=($2 == svc)}
-         ours && $1 == "group_id:" && $2 == "timeout" {errors[w]++}
+         ours && $1 == "group_id:" && $2 == "timeout" {errors++}
          ours && $1 == "operation:" && $2 == "publish" {operations[w]++}
          ours && $1 == "count:" && $2 == count {rows[w]++}
          ours && $1 == "p99_us:" && $2 >= p99*.95 && $2 <= p99*1.05 {timing[w]++}
          $1 == "incomplete:" && $2 == "true" {incomplete[w]=1}
-         function ok(s, groups) {return errors[s]+0==groups && operations[s]==1 && rows[s]==1+groups && timing[s]==1 && incomplete[s]+0==gap}
-         END {exit !(!bad && ok(300,0) && ok(3600,0) && ok(86400,1))}
+         function ok(s) {return operations[s]==1 && rows[s]==1 && timing[s]==1 && incomplete[s]+0==gap}
+         END {exit !(!bad && errors==1 && rows[0]==1 && ok(300) && ok(3600) && ok(86400))}
        ' "$dir/snapshot"; then
       echo "$1 returned $2 errors and timings, p99 near $3 us, incomplete=$4"
       return
@@ -75,6 +76,7 @@ kill -TERM "$first"
 wait "$first"
 first=''
 end=$(( $(date +%s) + 20 ))
+drained=false
 for _ in {1..30}; do
   if curl -fsS --noproxy '*' --max-time 3 -G "http://127.0.0.1:$metrics/api/v1/export" \
        --data-urlencode "match[]={__name__=~\"telemetry_(errors|presence)\",run=~\"$service-a-.*\"}" \
@@ -82,9 +84,33 @@ for _ in {1..30}; do
      jq -se 'def points(m): [.[] | select(.metric.__name__ == m) | .values[]];
              (points("telemetry_errors") | add) == 66 and (points("telemetry_presence") | max) == 2' >/dev/null; then
     echo "Surviving collector drained its final error and published the stop marker"
-    exit 0
+    drained=true
+    break
   fi
   sleep 0.5
 done
-echo "Missing final error or stop marker" >&2
+[[ $drained == true ]] || { echo "Missing final error or stop marker" >&2; exit 1; }
+
+# Restart against empty stores to simulate expiry of all metric and log points.
+kill -TERM "$vm" "$vl"
+wait "$vm"; vm=''
+wait "$vl"; vl=''
+mv "$dir/metrics" "$dir/expired-metrics"
+mv "$dir/logs" "$dir/expired-logs"
+start_metrics
+start_logs
+UDP_PORT=$a HTTP_PORT=$a scripts/run.sh >"$dir/restarted.log" 2>&1 &
+first=$!
+ready "$first" "$a" ready
+for _ in {1..35}; do
+  if curl -fsS --noproxy '*' --max-time 5 -H 'Content-Type: application/proto' --data-binary '' \
+      "http://127.0.0.1:$a/telemetry.v1.Dashboard/GetSnapshot" |
+    protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
+    grep -q 'count: "106"' "$dir/snapshot" && ! grep -q 'timings {' "$dir/snapshot"; then
+    echo 'All 106 errors survived a restart with empty time-series and log stores'
+    exit 0
+  fi
+  sleep 1
+done
+cat "$dir/snapshot"
 exit 1

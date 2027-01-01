@@ -35,7 +35,7 @@ ready() {
 }
 
 # Use disposable services. Never affect the developer’s 24-hour dashboard.
-export BIND_ADDR=127.0.0.1
+export BIND_ADDR=127.0.0.1 ERROR_HISTORY_DIR="$dir/errors"
 export VM_WRITE_URL=http://127.0.0.1:$metrics/api/v1/import/prometheus VM_QUERY_URL=http://127.0.0.1:$metrics/api/v1/query
 export VL_WRITE_URL=http://127.0.0.1:$logs/insert/jsonline VL_QUERY_URL=http://127.0.0.1:$logs/select/logsql/query
 start_metrics() {

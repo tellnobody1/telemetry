@@ -78,7 +78,7 @@ async function run(socket, rate, services, operations, groups) {
     cutoff = result.cutoffUnix
     const lag = Date.now() - end
     const window = result.windows.find(w => w.seconds === 86400)
-    const visible = [...window.timings, ...window.errors].filter(r => r.service.startsWith(prefix))
+    const visible = [...window.timings, ...result.errors].filter(r => r.service.startsWith(prefix))
       .reduce((n, r) => n + Number(r.count), 0)
     const first = await query(prefix, cutoff, true)
     await query(prefix, cutoff, false)

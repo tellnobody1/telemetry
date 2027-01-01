@@ -40,12 +40,14 @@ verify fixture = do
         refreshed = received (Just (snapshot { cutoffUnix = snapshot.cutoffUnix + 10.0 })) current
         failed = received Nothing current
         degraded = received (Just (snapshot { stale = true, samplesUnavailable = true })) current
-        idle = snapshot { windows = map (_ { timings = [], errors = [], incomplete = false }) snapshot.windows }
+        idle = snapshot { errors = [], windows = map (_ { timings = [], incomplete = false }) snapshot.windows }
         recovered = render (received (Just idle) failed)
         lagging = received (Just (idle { cutoffUnix = snapshot.cutoffUnix - 10.0 })) current
         missingWindows = received (Just (idle { windows = [] })) current
-        incomplete = snapshot { windows = map (\w -> w
-          { errors = map (_ { count = "0", firstUnix = 0.0, lastUnix = 0.0 }) w.errors, incomplete = true }) snapshot.windows }
+        incomplete = snapshot
+          { errors = map (_ { count = "0", firstUnix = 0.0, lastUnix = 0.0 }) snapshot.errors
+          , errorsIncomplete = true
+          }
         partial = render (received (Just incomplete) current)
         checkDuration us color label = do
           let
@@ -89,7 +91,7 @@ verify fixture = do
         [ _, errors ] -> do
           check (Array.length (split (Pattern "<summary>card") errors) == 3)
             "Expected one card error per service"
-          check (not (contains (Pattern "5 min") errors || contains (Pattern "1 hour") errors))
+          check (not (contains (Pattern "5 min") errors || contains (Pattern "1 hour") errors || contains (Pattern "24 hours") errors))
             "Unexpected latency windows in errors"
           let position count = indexOf (Pattern (">" <> count <> "</td>")) errors
           check (position "17" /= Nothing && position "17" < position "9007199254740993")
@@ -106,7 +108,7 @@ verify fixture = do
       for_ [ "Live updates every 10 seconds", "2025-01-01 12:00:00 UTC", "Incomplete coverage for 1 hour."
            , "5 min", "1 hour", "24 hours", "checkout", "billing", "pay"
            , "1 s", "100 ms", "10 ms", "0 µs", "9007199254740993 timings"
-           , "Total count", "Last 24 hours", "Last seen", "Timeout"
+           , "Total count", "Last seen", "Timeout"
            , "First seen 2025-01-01 10:00:00 UTC", ">2025-01-01 11:58:00 UTC</td>"
            , "Example 2025-01-01 11:40:00 UTC", "&lt;request&gt; expired"
            , "charge\npay\ncheckout", "No example available."
@@ -118,6 +120,8 @@ verify fixture = do
       for_ [ render failed, render degraded, render lagging, render missingWindows ] \stale -> do
         check (contains (Pattern "stale") stale) "Missing stale warning"
         check (contains (Pattern "100 ms") stale) "Dropped last available metrics"
+      check (contains (Pattern "Incomplete</span></th><th scope=\"col\">Last seen") partial)
+        "Missing independent error coverage warning"
       check (contains (Pattern "Count unavailable") partial) "Missing count displayed as zero"
       check (contains (Pattern "First seen unavailable") partial) "Missing timestamp displayed as Unix epoch"
       check (contains (Pattern ">unavailable</td>") partial) "Missing last seen displayed as Unix epoch"

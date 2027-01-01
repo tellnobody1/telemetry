@@ -12,6 +12,12 @@ services:
     ports:
       - "${NODE_IP:?private host IP required}:18125:8125/udp"
       - "${NODE_IP}:18080:8080"
+    volumes:
+      - type: bind
+        source: ${ERROR_HISTORY_DIR:?shared error history directory required}
+        target: /data/errors
+        bind:
+          create_host_path: false
     depends_on: [vminsert, vmselect, vlrouter]
     stop_grace_period: 30s
     restart: unless-stopped

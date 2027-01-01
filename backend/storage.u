@@ -32,7 +32,7 @@ renderInterval source end data =
     ((svc,name,b),n) -> emit "bin" (labels svc name ++ ",bin=\"" ++ Nat.toText b ++ "\"") n
   failure = cases
     ((svc,name),Occurrences n first last _) ->
-      l = labels svc name
+      l = labels svc name ++ ",history=\"1\""
       Text.join "" [emit "errors" l n, emit "first" l first, emit "last" l last]
   Text.join "" [Text.join "" (List.map timing (Map.toList bins)), Text.join "" (List.map failure (Map.toList groups)), (if lost > 0 then emit "lost" "" lost else ""), (if malformed > 0 then emit "invalid" "" malformed else "")]
 
@@ -81,10 +81,6 @@ asList = cases
   Json.Array items -> items
   _ -> Exception.raiseGeneric "expected JSON array" ()
 
--- Error totals and examples share the longest latency window.
-errorWindow : Nat
-errorWindow = 86400
-
 -- All rollups use one explicit cutoff. The presence range includes the
 -- preceding edge, to detect loss on the first interval of a window.
 metricsQuery : Nat -> Text
@@ -93,21 +89,17 @@ metricsQuery seconds =
   extended = "[" ++ Nat.toText (seconds + 10) ++ "s]"
   tag k expr = "label_set(" ++ expr ++ ",\"part\",\"" ++ k ++ "\")"
   rollup group fn name = group ++ "(" ++ fn ++ "(telemetry_" ++ name ++ w ++ "))"
-  errors = if seconds != errorWindow then [] else [
-    tag "errors" (rollup "sum by(svc,key)" "sum_over_time" "errors"),
-    tag "first" (rollup "min by(svc,key)" "min_over_time" "first"),
-    tag "last" (rollup "max by(svc,key)" "max_over_time" "last")]
-  Text.join " or " (errors ++ [
+  Text.join " or " [
     tag "bin" (rollup "sum by(svc,key,bin)" "sum_over_time" "bin"),
     tag "lost" ("sum(sum_over_time(telemetry_lost" ++ w ++ "))"),
     tag "closed" ("count_over_time(telemetry_closed" ++ w ++ ")"),
     tag "status" ("max_over_time(telemetry_presence" ++ extended ++ ")"),
-    tag "edge" ("tlast_over_time(telemetry_presence" ++ extended ++ ")")])
+    tag "edge" ("tlast_over_time(telemetry_presence" ++ extended ++ ")")]
 
-fetchMetrics : Stores -> Nat -> Nat ->{IO, Exception, Threads} (Boolean, [Json])
-fetchMetrics stores cutoff seconds =
+fetchMetrics : Stores -> Nat -> Text ->{IO, Exception, Threads} (Boolean, [Json])
+fetchMetrics stores cutoff query =
   (Stores _ url _ _) = stores
-  response = form url [("time",Nat.toText cutoff),("query",metricsQuery seconds)]
+  response = form url [("time",Nat.toText cutoff),("query",query)]
   root = Json.fromText (HttpResponse.bodyText response)
   data = required "missing data" (prop "data" root)
   partial = match prop "isPartial" root with
@@ -117,16 +109,16 @@ fetchMetrics stores cutoff seconds =
 
 structural type Samples = Samples (Map (Text,Text) (Nat, Incident)) Boolean
 
-fetchSamples : Stores -> Nat -> Nat ->{IO, Exception, Threads} Samples
-fetchSamples stores cutoff seconds =
+fetchSamples : Stores -> Nat ->{IO, Exception, Threads} Samples
+fetchSamples stores cutoff =
   (Stores _ _ _ url) = stores
   q = "source:=\"telemetry.v1\" | last 1 by (_time) partition by (svc,key) | fields svc,key,sample,kind,detail,frames"
-  response = form url [("query",q), ("start",Nat.toText (cutoff - seconds)),("end",Nat.toText cutoff), ("allow_partial_response","1")]
+  response = form url [("query",q),("end",Nat.toText cutoff), ("allow_partial_response","1")]
   partial = List.any (s -> s != "false") (Headers.getValues "vl-partial-response" (HttpResponse.headers response))
   decode line =
     row = Json.fromText line
     ts = Nat.fromTextOrFail (valueOf "sample" row)
-    require ((ts >= (cutoff - seconds)) && (ts < cutoff)) "sample outside window"
+    require (ts < cutoff) "sample outside snapshot"
     frames = List.map asText (asList (Json.fromText (valueOf "frames" row)))
     detail = match prop "detail" row with
       None -> ""

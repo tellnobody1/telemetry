@@ -1,0 +1,118 @@
+-- Each collector owns its files. A replacement publishes the whole segment
+-- atomically, so readers never add two versions of the same summary.
+structural type ErrorTotal = ErrorTotal Nat Nat Nat
+structural type ErrorTotals = ErrorTotals (Map (Text,Text) ErrorTotal) Boolean
+
+emptyTotals : ErrorTotals
+emptyTotals = ErrorTotals Map.empty false
+
+mergeTotals : ErrorTotals -> ErrorTotals -> ErrorTotals
+mergeTotals left right =
+  (ErrorTotals a gap) = left
+  (ErrorTotals b lost) = right
+  add x y =
+    (ErrorTotal n first last) = x
+    (ErrorTotal m start end) = y
+    ErrorTotal (n + m) (Nat.min first start) (Nat.max last end)
+  ErrorTotals (Map.unionWith add a b) (gap || lost)
+
+-- A refresh trails the clock by seven seconds. A drain can also close the
+-- upcoming edge. Keep the two newest deltas separate from the older total.
+advanceHistory : Nat -> ErrorTotals -> [(Nat, ErrorTotals)] -> [(Nat, ErrorTotals)]
+advanceHistory edge delta history =
+  match history with
+    (t,_) +: _ | edge <= t -> history
+    [latest, (t,recent), (_,older)] -> [(edge,delta),latest,(t,mergeTotals older recent)]
+    _ -> (edge,delta) +: history
+
+-- Only validated labels and unsigned decimals go to disk. No exception text.
+renderHistory : [(Nat, ErrorTotals)] -> Text
+renderHistory history =
+  render = cases
+    (edge, ErrorTotals groups gap) ->
+      time = Nat.toText edge
+      row = cases
+        ((svc,key),ErrorTotal count first last) ->
+          Text.join " " [time,svc,key,Nat.toText count,Nat.toText first,Nat.toText last]
+      (if gap then [time ++ " incomplete"] else []) ++ List.map row (Map.toList groups)
+  Text.join "\n" (List.flatMap render history)
+
+readTotals : Nat -> Text ->{Exception} ErrorTotals
+readTotals cutoff contents =
+  add totals line =
+    (ErrorTotals groups gap) = totals
+    match Text.splitOnText " " line with
+      [edge,"incomplete"] -> ErrorTotals groups (gap || (Nat.fromTextOrFail edge <= cutoff))
+      [edge,svc,key,n,first,last] ->
+        if Nat.fromTextOrFail edge > cutoff then totals
+        else
+          entry = ErrorTotal (Nat.fromTextOrFail n) (Nat.fromTextOrFail first) (Nat.fromTextOrFail last)
+          mergeTotals totals (ErrorTotals (Map.singleton (svc,key) entry) false)
+      _ -> Exception.raiseGeneric "invalid error history" ()
+  List.foldLeft add emptyTotals (Text.lines contents)
+
+saveHistory : Text -> Text -> [(Nat, ErrorTotals)] ->{IO, Exception} ()
+saveHistory directory name history =
+  path = directory ++ "/" ++ name
+  tmp = FilePath (path ++ "." ++ Bytes.toBase16.text (IO.randomBytes 12) ++ ".tmp")
+  FilePath.writeFileUtf8 tmp (renderHistory history)
+  FilePath.renameFile tmp (FilePath path)
+
+structural type History = History Nat [(Nat, ErrorTotals)] Boolean
+
+emptyHistory : History
+emptyHistory = History 0 [] false
+
+recordHistory : Text -> Text -> Nat -> Interval -> History ->{IO, Exception} History
+recordHistory directory run end data history =
+  (Interval _ groups lost _) = data
+  (History start previous retry) = history
+  idle = (Map.size groups == 0) && (lost == 0)
+  if idle && not retry then history
+  else
+    segment = if start == 0 then end else start
+    total = cases Occurrences n first last _ -> ErrorTotal n first last
+    delta = ErrorTotals (Map.map total groups) (lost > 0)
+    next = if idle then previous else advanceHistory end delta previous
+    size = cases (_,ErrorTotals items _) -> Map.size items
+    full = Nat.sum (List.map size next) >= 8192
+    match Exception.catch do saveHistory directory (run ++ "-" ++ Nat.toText segment ++ ".totals") next with
+      Right _ -> if full then emptyHistory else History segment next false
+      Left _ ->
+        printLine "Error history write failed. Retrying on the next interval."
+        -- Bound the retry buffer. If full, leave the last committed segment
+        -- untouched and record the gap in a new segment.
+        if full then History (end + 10) [(end, ErrorTotals Map.empty true)] true
+        else History segment next true
+
+loadHistory : Text -> Nat ->{IO, Exception} ErrorTotals
+loadHistory directory cutoff =
+  files = FilePath.directoryContents.texts (FilePath directory)
+  read totals name =
+    contents = FilePath.readFileUtf8 (FilePath (directory ++ "/" ++ name))
+    mergeTotals totals (readTotals cutoff contents)
+  List.foldLeft read emptyTotals (List.filter (Text.endsWith ".totals") files)
+
+-- Seed an empty history from pre-upgrade VM series once. New writers mark
+-- their diagnostic copies so that an overlapping startup cannot count twice.
+importHistory : Stores -> Text -> Nat ->{IO, Exception, Threads} ErrorTotals
+importHistory stores directory cutoff =
+  seed = FilePath (directory ++ "/import.seed")
+  if FilePath.exists seed then readTotals cutoff (FilePath.readFileUtf8 seed)
+  else
+    part name fn =
+      selector = "telemetry_" ++ name ++ "{history=\"\"}[" ++ Nat.toText cutoff ++ "s]"
+      "label_set(" ++ fn ++ " by(svc,key)(" ++ fn ++ "_over_time(" ++ selector ++ ")),\"part\",\"" ++ name ++ "\")"
+    query = Text.join " or " [part "errors" "sum",part "first" "min",part "last" "max"]
+    (partial, rows) = fetchMetrics stores cutoff query
+    add groups row =
+      metric = required "metric" (prop "metric" row)
+      id = (valueOf "svc" metric,valueOf "key" metric)
+      update old = Some (Map.insert (valueOf "part" metric) (rowCount row) (Optional.getOrElse Map.empty old))
+      Map.alter update id groups
+    counts = List.foldLeft add Map.empty rows
+    total parts = ErrorTotal (lookupCount "errors" parts) (lookupCount "first" parts) (lookupCount "last" parts)
+    incomplete = partial || List.any (cases (_,parts) -> Map.size parts != 3) (Map.toList counts)
+    groups = ErrorTotals (Map.map total counts) incomplete
+    if incomplete then () else saveHistory directory "import.seed" [(0,groups)]
+    groups

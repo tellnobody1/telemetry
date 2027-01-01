@@ -68,9 +68,9 @@ structural type SnapshotCache = SnapshotCache SnapshotState (Promise ())
 
 snapshotValue : Snapshot ->{IO, Exception} Snapshot
 snapshotValue = cases
-  Snapshot cutoff windows stale missing ->
+  Snapshot cutoff windows stale missing errors gap ->
     expired = !epoch >= (cutoff + 30)
-    Snapshot cutoff windows (stale || expired) missing
+    Snapshot cutoff windows (stale || expired) missing errors gap
 
 watchSnapshots : Ref {IO} SnapshotCache -> () -> (Snapshot ->{IO, Exception, Threads} ()) ->{IO, Exception, Threads} Optional Text
 watchSnapshots cache _ send =
@@ -85,25 +85,25 @@ watchSnapshots cache _ send =
       send (snapshotValue snapshot)
       !next
 
-refreshLoop : Stores -> Ref {IO} SnapshotCache -> Nat ->{IO, Exception, Threads} ()
-refreshLoop stores cache previous =
+refreshLoop : Stores -> Text -> Ref {IO} SnapshotCache -> Nat ->{IO, Exception, Threads} ()
+refreshLoop stores directory cache previous =
   -- Leave seven seconds for interval writes and VictoriaMetrics visibility.
   -- Keep advancing in ten-second steps, even during complete silence.
   cutoff = slot (!epoch - 7)
   if cutoff > previous then
     (SnapshotCache last changed) = Ref.read cache
-    value = match Exception.catch do Threads.scope do refresh stores cutoff with
+    value = match Exception.catch do Threads.scope do refresh stores directory cutoff with
       Right snapshot -> Current snapshot
       Left _ ->
         printLine "Metrics read failed. Retaining the last successful snapshot."
         match last with
-          Current (Snapshot t windows _ missing) -> Current (Snapshot t windows true missing)
+          Current (Snapshot t windows _ missing errors gap) -> Current (Snapshot t windows true missing errors gap)
           _ -> Unavailable
     Ref.write cache (SnapshotCache value (Promise.new()))
     Promise.write_ changed ()
   else ()
   Threads.sleep (Duration.milliseconds +250)
-  refreshLoop stores cache cutoff
+  refreshLoop stores directory cache cutoff
 
 content : Text -> Bytes -> HttpResponse
 content mime bytes =
@@ -159,7 +159,9 @@ main = do
   node = label (Text.toUtf8 (env "COLLECTOR_ID" "local"))
   stop = FilePath (env "TELEMETRY_STOP_FILE" ".build/stop")
   stores = !connections
-  id = node ++ "-" ++ Bytes.toBase16.text (IO.randomBytes 12)
+  directory = env "ERROR_HISTORY_DIR" ".build/errors"
+  run = Bytes.toBase16.text (IO.randomBytes 12)
+  id = node ++ "-" ++ run
   socket = UDP.serverSocket (required "expected IP address" (IpAddress.fromText bind)) udp
   ready = IO.ref false
   cache = IO.ref (SnapshotCache Starting (Promise.new()))
@@ -177,22 +179,24 @@ main = do
       Left _ -> printLine "Could not announce startup to VictoriaMetrics."
       Right _ -> ()
     printLine ("Collector " ++ id ++ " on " ++ bind ++ " UDP " ++ Nat.toText udp ++ ", HTTP " ++ Nat.toText http)
-    Threads.fork_ do refreshLoop stores cache 0
-    writer start pending =
+    Threads.fork_ do refreshLoop stores directory cache 0
+    writer start pending history =
       stopping = FilePath.exists stop
       end = start + 10
       if !epoch >= end then
         data = IO.ref.atomically buffer (seal start)
+        updated = recordHistory directory run end data history
         next = Threads.scope do publish stores source end false pending data
-        writer end next
+        writer end next updated
       else if stopping then
         Ref.write ready false
         concurrent.kill worker
         ListenSocket.close socket
         data = IO.ref.atomically buffer (seal start)
+        _ = recordHistory directory run end data history
         _ = publish stores source end true pending data
         ()
       else
         Threads.sleep (Duration.milliseconds +100)
-        writer start pending
-    writer born (Examples Map.empty)
+        writer start pending history
+    writer born (Examples Map.empty) emptyHistory

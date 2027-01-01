@@ -37,9 +37,25 @@ checkConnect = do
       Threads.run do produce (bytes -> IO.ref.modify output (acc -> acc Bytes.++ bytes))
       require (Ref.read output == 0xs00000000040000000200000000040000010002000000027b7d) "stream envelope mismatch"
 
+checkHistory : '{Exception} ()
+checkHistory = do
+  totals n first last gap = ErrorTotals (Map.singleton ("api","timeout") (ErrorTotal n first last)) gap
+  step history edge = advanceHistory edge (totals edge (edge - 5) (edge - 1) false) history
+  history = List.foldLeft step [] [10,20,30,40,50,60]
+  require (step history 60 === history) "replayed interval"
+  require (readTotals 0 (renderHistory []) === emptyTotals) "empty archive"
+  encoded = renderHistory history
+  require (readTotals 40 encoded === totals 100 5 39 false) "future interval counted"
+  require (readTotals 50 encoded === totals 150 5 49 false) "drain counted early"
+  previous = readTotals 1000000 encoded
+  require (previous === totals 210 5 59 false) "expired cumulative counts"
+  require (mergeTotals previous (totals 7 1 999999 true) === totals 217 1 999999 true) "error merge"
+  require (readTotals 60 (renderHistory [(60,totals 7 1 55 true)]) === totals 7 1 55 true) "lost coverage"
+
 verify : '{IO, Exception} ()
 verify = do
   !checkConnect
+  !checkHistory
   -- Independent input produced by protoc for service foo, operation bar, 2026 us.
   fixture = Bytes.fromList.impl [10,3,102,111,111,18,8,10,3,98,97,114,16,234,15]
   match decodeReport (pack [fixture, uint 20 10000, blob 21 Bytes.empty]) with

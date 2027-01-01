@@ -1,6 +1,6 @@
 -- The database returns counts for occupied histogram bins only. Merge all
 -- collectors *before* selecting the percentile rank.
-structural type Rollup = Rollup (Map (Text,Text) (Map Nat Nat)) (Map (Text,Text) (Map Text Nat)) (Map (Text,Nat) (Map Text Nat)) Boolean
+structural type Rollup = Rollup (Map (Text,Text) (Map Nat Nat)) (Map (Text,Nat) (Map Text Nat)) Boolean
 
 rowCount : Json ->{Exception} Nat
 rowCount row =
@@ -11,21 +11,19 @@ rowCount row =
 
 mergeRow : Rollup -> Json ->{Exception} Rollup
 mergeRow state row =
-  (Rollup timings errors coverage lost) = state
+  (Rollup timings coverage lost) = state
   metric = required "metric" (prop "metric" row)
   part = valueOf "part" metric
   count = rowCount row
   update key old = Some (Map.insert key count (Optional.getOrElse Map.empty old))
-  if part == "lost" then Rollup timings errors coverage (lost || (count > 0))
+  if part == "lost" then Rollup timings coverage (lost || (count > 0))
   else if (part == "closed") || (part == "edge") || (part == "status") then
     id = (valueOf "run" metric,Nat.fromTextOrFail (valueOf "born" metric))
-    Rollup timings errors (Map.alter (update part) id coverage) lost
+    Rollup timings (Map.alter (update part) id coverage) lost
   else
     id = (valueOf "svc" metric,valueOf "key" metric)
-    if part == "bin" then
-      index = Nat.fromTextOrFail (valueOf "bin" metric)
-      Rollup (Map.alter (update index) id timings) errors coverage lost
-    else Rollup timings (Map.alter (update part) id errors) coverage lost
+    index = Nat.fromTextOrFail (valueOf "bin" metric)
+    Rollup (Map.alter (update index) id timings) coverage lost
 
 lookupCount : Text -> Map Text Nat -> Nat
 lookupCount k m = Optional.getOrElse 0 (Map.lookup k m)
@@ -52,44 +50,43 @@ timingBytes = cases
     (count,us) = percentile bins
     blob 2 (pack [string 1 svc, string 2 operation, string 3 (Nat.toText count), uint 4 us])
 
-errorBytes : Samples -> ((Text,Text),Map Text Nat) -> Bytes
+errorBytes : Samples -> ((Text,Text),ErrorTotal) -> Bytes
 errorBytes samples = cases
-  ((svc,key),counts) ->
+  ((svc,key),ErrorTotal count first last) ->
     (Samples items _) = samples
     (ts,Incident kind message frames) = Optional.getOrElse (0,Incident "" "" []) (Map.lookup (svc,key) items)
-    fields = pack [string 1 svc,string 2 key,string 3 (Nat.toText (lookupCount "errors" counts)),uint 4 (lookupCount "first" counts),uint 5 (lookupCount "last" counts),string 6 kind,string 7 message,pack (List.map (string 8) frames),uint 9 ts]
-    blob 3 fields
+    fields = pack [string 1 svc,string 2 key,string 3 (Nat.toText count),uint 4 first,uint 5 last,string 6 kind,string 7 message,pack (List.map (string 8) frames),uint 9 ts]
+    blob 5 fields
 
-windowBytes : Nat -> Nat -> Samples -> (Boolean, [Json]) ->{Exception} (Bytes,Boolean)
-windowBytes cutoff seconds samples result =
-  (partial,rows) = result
-  (Rollup timings errors coverage lost) = List.foldLeft mergeRow (Rollup Map.empty Map.empty Map.empty false) rows
-  (Samples items logsPartial) = samples
-  noSample = cases (k,_) -> not (Map.contains k items)
-  incompleteGroup = cases (_,counts) -> (Map.size counts != 3)
-  entries = Map.toList errors
-  gap = partial || lost || List.any incompleteGroup entries || coverageGap cutoff seconds (Map.toList coverage)
+loadWindow : Stores -> Nat -> Nat ->{IO, Exception, Threads} Bytes
+loadWindow stores cutoff seconds =
+  (partial,rows) = fetchMetrics stores cutoff (metricsQuery seconds)
+  (Rollup timings coverage lost) = List.foldLeft mergeRow (Rollup Map.empty Map.empty false) rows
+  gap = partial || lost || coverageGap cutoff seconds (Map.toList coverage)
   times = pack (List.map timingBytes (Map.toList timings))
-  failures = pack (List.map (errorBytes samples) entries)
-  (blob 2 (pack [uint 1 seconds,times,failures,flag 4 gap]),logsPartial || List.any noSample entries)
+  blob 2 (pack [uint 1 seconds,times,flag 4 gap])
 
-structural type Snapshot = Snapshot Nat Bytes Boolean Boolean
+structural type Snapshot = Snapshot Nat Bytes Boolean Boolean Bytes Boolean
 
 snapshotBytes : Snapshot -> Bytes
 snapshotBytes = cases
-  Snapshot cutoff windows stale missing -> pack [uint 1 cutoff, windows, flag 3 stale, flag 4 missing]
+  Snapshot cutoff windows stale missing errors gap ->
+    pack [uint 1 cutoff, windows, flag 3 stale, flag 4 missing, errors, flag 6 gap]
 
-refresh : Stores -> Nat ->{IO, Exception, Threads} Snapshot
-refresh stores cutoff =
-  latency seconds =
-    (window, _) = windowBytes cutoff seconds (Samples Map.empty false) (fetchMetrics stores cutoff seconds)
-    window
-  short = Threads.fork do latency 300
-  hour = Threads.fork do latency 3600
-  logs = Threads.fork do Exception.catch do fetchSamples stores cutoff errorWindow
-  result = fetchMetrics stores cutoff errorWindow
+refresh : Stores -> Text -> Nat ->{IO, Exception, Threads} Snapshot
+refresh stores directory cutoff =
+  short = Threads.fork do loadWindow stores cutoff 300
+  hour = Threads.fork do loadWindow stores cutoff 3600
+  day = Threads.fork do loadWindow stores cutoff 86400
+  logs = Threads.fork do Exception.catch do fetchSamples stores cutoff
+  imported = importHistory stores directory cutoff
+  (ErrorTotals groups gap) = mergeTotals imported (loadHistory directory cutoff)
   samples = match !logs with
     Right value -> value
     Left _ -> Samples Map.empty true
-  (day, missing) = windowBytes cutoff errorWindow samples result
-  Snapshot cutoff (pack [!short,!hour,day]) false missing
+  (Samples items logsPartial) = samples
+  entries = Map.toList groups
+  -- An expired log example is normal for a historical group.
+  noSample = cases (k,ErrorTotal _ _ last) -> (last + 90000 >= cutoff) && not (Map.contains k items)
+  errors = pack (List.map (errorBytes samples) entries)
+  Snapshot cutoff (pack [!short,!hour,!day]) false (logsPartial || List.any noSample entries) errors gap

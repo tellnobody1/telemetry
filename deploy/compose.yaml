@@ -11,6 +11,8 @@ services:
       VL_QUERY_URL: http://logs:9428/select/logsql/query
     ports:
       - "${TELEMETRY_BIND:-127.0.0.1}:8125:8125/udp"
+    volumes:
+      - errors:/data/errors
     depends_on: [metrics, logs]
     stop_grace_period: 30s
     restart: unless-stopped
@@ -45,5 +47,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  errors:
   metrics:
   logs:
