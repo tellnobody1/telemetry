@@ -34,6 +34,7 @@ message Snapshot {
 message Window {
   uint32 seconds = 1;
   repeated Latency timings = 2;
+  // Only the 86400-second window carries totals, one per (service, group_id).
   repeated ErrorGroup errors = 3;
   bool incomplete = 4;
 }

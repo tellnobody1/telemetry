@@ -23,7 +23,7 @@ import Wire (ErrorGroup, Latency, Snapshot, Window)
 -- CSS Modules exports a static mapping at bundle time.
 foreign import styles ::
   { dashboard :: String, notice :: String, meta :: String, table :: String
-  , warning :: String, sample :: String, count :: String, status :: String
+  , warning :: String, sample :: String, errors :: String, status :: String
   , fast :: String, moderate :: String, slow :: String
   , heading :: String, filterLabel :: String, filters :: String
   , greenDot :: String, yellowDot :: String, redDot :: String
@@ -68,6 +68,10 @@ notice message = D.p { className: styles.notice, role: "alert", children: [ text
 
 meta :: String -> JSX
 meta message = D.span { className: styles.meta, children: [ text message ] }
+
+coverageWarning :: Boolean -> JSX
+coverageWarning true = D.span { className: styles.warning, children: [ text "Incomplete" ] }
+coverageWarning false = empty
 
 data LatencyFilter = All | YellowOrRed | Red
 
@@ -152,40 +156,32 @@ snapshotView failed filters snapshot =
       else empty
     , D.section_
         [ D.div { className: styles.heading, children: [ D.h2_ [ text "p99 latency" ], latencyFilters filters ] }
-        , matrix windows { label: "Operation", noData: "No timings reported.", matches: matchesLatency filters.selected }
-            _.timings (\x -> Tuple x.service x.operation) timing
+        , latencyTable windows filters.selected
         ]
     , D.section_
         [ D.h2_ [ text "Errors" ]
-        , matrix windows { label: "Error group", noData: "No errors reported.", matches: const true }
-            _.errors (\x -> Tuple x.service x.groupId) failure
+        , maybe empty errorTable (Array.find (\w -> w.seconds == 86400.0) windows)
         ]
     ]
 
--- Group by the complete identity, including keys that occur only in an older window.
-matrix :: forall a.
-  Array Window ->
-  { label :: String, noData :: String, matches :: a -> Boolean } ->
-  (Window -> Array a) -> (a -> Tuple String String) -> (a -> JSX) -> JSX
-matrix windows { label, noData, matches } entries identityOf render =
+-- Include operations that occur only in an older window.
+latencyTable :: Array Window -> LatencyFilter -> JSX
+latencyTable windows selected =
   let
-    cells = Array.concatMap (\w -> map (\x -> { id: identityOf x, seconds: w.seconds, value: x }) (entries w)) windows
+    cells = Array.concatMap (\w -> map (\x -> { id: Tuple x.service x.operation, seconds: w.seconds, value: x }) w.timings) windows
     groups = Array.groupBy (\a b -> a.id == b.id) (Array.sortWith _.id cells)
-    visible = Array.filter (any (matches <<< _.value)) groups
-    message = if Array.null groups then noData else "No operations match this filter."
+    visible = Array.filter (any (matchesLatency selected <<< _.value)) groups
+    message = if Array.null groups then "No timings reported." else "No operations match this filter."
     heading w = D.th
       { scope: "col", key: windowLabel w
-      , children: [ text (windowLabel w)
-                  , if w.incomplete then D.span { className: styles.warning, children: [ text "Incomplete" ] }
-                    else empty
-                  ]
+      , children: [ text (windowLabel w), coverageWarning w.incomplete ]
       }
     row group =
       let
         Tuple service name = (NEA.head group).id
         cell w = D.td
           { key: windowLabel w
-          , children: [ maybe (text "—") (render <<< _.value) (NEA.find (\v -> v.seconds == w.seconds) group) ]
+          , children: [ maybe (text "—") (timing <<< _.value) (NEA.find (\v -> v.seconds == w.seconds) group) ]
           }
       in D.tr
         { key: show (Tuple service name)
@@ -195,7 +191,7 @@ matrix windows { label, noData, matches } entries identityOf render =
     { className: styles.table
     , children:
         [ D.table_
-            [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text label, meta "Service" ] }) (map heading windows)) ]
+            [ D.thead_ [ D.tr_ (Array.cons (D.th { scope: "col", children: [ text "Operation", meta "Service" ] }) (map heading windows)) ]
             , D.tbody_ if Array.null visible then
                 [ D.tr_ [ D.td { colSpan: 4, children: [ text message ] } ] ]
               else map row visible
@@ -220,23 +216,44 @@ duration us =
       | otherwise = styles.slow
   in D.strong { key: label, className: color, children: [ text label ] }
 
-countLabel :: String -> String -> String
-countLabel count unit = count <> " " <> unit <> if count == "1" then "" else "s"
-
 timing :: Latency -> JSX
 timing { count, p99Us } = fragment
   [ if count == "0" then D.strong_ [ text "—" ] else duration p99Us
-  , meta (countLabel count "timing")
+  , meta (count <> if count == "1" then " timing" else " timings")
   ]
 
-failure :: ErrorGroup -> JSX
-failure group = D.details_
-  [ D.summary
-      { className: styles.count
-      , children: [ text (if group.count == "0" then "Count unavailable" else countLabel group.count "error") ]
+errorTable :: Window -> JSX
+errorTable { errors, incomplete } =
+  let
+    newestFirst a b = compare b.lastUnix a.lastUnix
+    row group = D.tr
+      { key: show (Tuple group.service group.groupId)
+      , children:
+          [ D.th { scope: "row", children: [ errorDetails group ] }
+          , D.td_ [ text (if group.count == "0" then "Count unavailable" else group.count) ]
+          , D.td_ [ text (timestamp group.lastUnix) ]
+          ]
       }
-  , meta ("First " <> timestamp group.firstUnix)
-  , meta ("Last " <> timestamp group.lastUnix)
+  in D.div
+    { className: styles.table <> " " <> styles.errors
+    , children:
+        [ D.table_
+            [ D.thead_ [ D.tr_
+                [ D.th { scope: "col", children: [ text "Error group", meta "Service" ] }
+                , D.th { scope: "col", children: [ text "Total count", meta "Last 24 hours", coverageWarning incomplete ] }
+                , D.th { scope: "col", children: [ text "Last seen ↓" ] }
+                ] ]
+            , D.tbody_ if Array.null errors then
+                [ D.tr_ [ D.td { colSpan: 3, children: [ text "No errors reported." ] } ] ]
+              else map row (Array.sortBy newestFirst errors)
+            ]
+        ]
+    }
+
+errorDetails :: ErrorGroup -> JSX
+errorDetails group = D.details_
+  [ D.summary_ [ text group.groupId, meta group.service ]
+  , meta ("First seen " <> timestamp group.firstUnix)
   , if group.sampleUnix == 0.0 then meta "No example available."
     else D.div
       { className: styles.sample

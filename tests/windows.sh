@@ -45,22 +45,23 @@ check_view() {
   for _ in {1..28}; do
     if request -H "X-Telemetry-Proxy-Token: $service" -H 'Content-Type: application/proto' -H 'Connect-Protocol-Version: 1' --data-binary '' "$url" |
       protoc --decode=telemetry.v1.Snapshot proto/telemetry.proto > "$dir/snapshot" &&
-      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" '
+      awk -v stale="$1" -v missing="$2" -v expiry="$((t+40))" -v last="$((t-121))" '
         $1 == "cutoff_unix:" {cutoff=$2}
         $1 == "seconds:" {w=$2}
         $1 == "operation:" {timing=1; edge=($2=="\"expires\""); if(edge) seen[w]++}
-        $1 == "errors" {timing=0; edge=0}
+        $1 == "errors" {timing=0; edge=0; groups++}
+        $1 == "last_unix:" {latest=$2}
         edge {next}
         $1 == "count:" {gsub(/"/,"",$2); if(timing) n[w]=$2; else e[w]=$2}
         $1 == "p99_us:" {p[w]=$2}
         $1 == "exception_message:" && $2 == "\"sample\"" {samples++}
         $1 == "stale:" {s=$2}
         $1 == "samples_unavailable:" {m=$2}
-        function ok(w, count, errors, p99) { return n[w]==count && e[w]==errors && p[w]>=p99*.95 && p[w]<=p99*1.05 }
+        function ok(w, count, errors, p99) { return n[w]==count && e[w]+0==errors && p[w]>=p99*.95 && p[w]<=p99*1.05 }
         END {
-          windows=ok(300,1,1,1000000) && ok(3600,100,5,100000) && ok(86400,10000,17,10000)
+          windows=ok(300,1,0,1000000) && ok(3600,100,0,100000) && ok(86400,10000,17,10000)
           boundary=(seen[300]+0==(cutoff<expiry) && seen[3600]==1 && seen[86400]==1)
-          exit !(windows && boundary && s==stale && m==missing && samples==(missing=="true"?0:3))
+          exit !(windows && boundary && groups==1 && latest==last && s==stale && m==missing && samples==(missing=="true"?0:1))
         }' "$dir/snapshot"
     then echo "All windows passed with stale=$1 and missing samples=$2"; return; fi
     sleep 1

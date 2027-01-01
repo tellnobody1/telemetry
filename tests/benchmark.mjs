@@ -37,7 +37,7 @@ async function snapshot() {
   return fromBinary(Snapshot, new Uint8Array(await response.arrayBuffer()))
 }
 async function query(prefix, time, uncached) {
-  const query = `sum(sum_over_time({__name__=~"telemetry_(bin|errors)",svc=~"${prefix}.*"}[5m]))`
+  const query = `sum(sum_over_time({__name__=~"telemetry_(bin|errors)",svc=~"${prefix}.*"}[24h]))`
   const start = performance.now()
   const response = await read(8428, "/api/v1/query", {}, new URLSearchParams({ query, time, nocache: uncached ? "1" : "0" }))
   const result = await response.json()
@@ -77,7 +77,7 @@ async function run(socket, rate, services, operations, groups) {
     if (result.stale || result.cutoffUnix * 1000 <= end || result.cutoffUnix === cutoff) continue
     cutoff = result.cutoffUnix
     const lag = Date.now() - end
-    const window = result.windows.find(w => w.seconds === 300)
+    const window = result.windows.find(w => w.seconds === 86400)
     const visible = [...window.timings, ...window.errors].filter(r => r.service.startsWith(prefix))
       .reduce((n, r) => n + Number(r.count), 0)
     const first = await query(prefix, cutoff, true)

@@ -253,17 +253,22 @@ body {
   font-size: 0.85rem;
 }
 
-.count {
+.errors thead th:first-child {
+  width: 45%;
+}
+
+.errors summary {
   color: light-dark(#06579e, #8cc7ff);
   font-weight: 600;
   cursor: pointer;
 }
 
-.count:hover {
+.errors summary:hover {
   text-decoration: underline;
 }
 
 .sample {
+  font-weight: 400;
   margin-top: 8px;
 }
 
@@ -278,7 +283,7 @@ body {
 }
 
 @media (max-width: 760px) {
-  .table table:has(th[scope="row"]) {
+  .table:not(.errors) table:has(th[scope="row"]) {
     min-width: 560px;
   }
 
@@ -294,5 +299,25 @@ body {
 
   .table tbody th:first-child {
     background: light-dark(white, #18212d);
+  }
+}
+
+@media (max-width: 560px) {
+  .errors th, .errors td {
+    box-sizing: border-box;
+    font-size: 0.82rem;
+    padding: 10px 6px;
+  }
+
+  .errors thead th:first-child {
+    width: 39%;
+  }
+
+  .errors thead th:last-child {
+    width: 33%;
+  }
+
+  .errors .meta {
+    font-size: 0.75rem;
   }
 }

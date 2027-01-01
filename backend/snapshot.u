@@ -73,15 +73,6 @@ windowBytes cutoff seconds samples result =
   failures = pack (List.map (errorBytes samples) entries)
   (blob 2 (pack [uint 1 seconds,times,failures,flag 4 gap]),logsPartial || List.any noSample entries)
 
-loadWindow : Stores -> Nat -> Nat ->{IO, Exception, Threads} (Bytes,Boolean)
-loadWindow stores cutoff seconds =
-  logs = Threads.fork do Exception.catch do fetchSamples stores cutoff seconds
-  result = fetchMetrics stores cutoff seconds
-  samples = match !logs with
-    Right value -> value
-    Left _ -> Samples Map.empty true
-  windowBytes cutoff seconds samples result
-
 structural type Snapshot = Snapshot Nat Bytes Boolean Boolean
 
 snapshotBytes : Snapshot -> Bytes
@@ -90,9 +81,15 @@ snapshotBytes = cases
 
 refresh : Stores -> Nat ->{IO, Exception, Threads} Snapshot
 refresh stores cutoff =
-  short = Threads.fork do loadWindow stores cutoff 300
-  hour = Threads.fork do loadWindow stores cutoff 3600
-  (day, d) = loadWindow stores cutoff 86400
-  (five, f) = !short
-  (sixty, h) = !hour
-  Snapshot cutoff (pack [five,sixty,day]) false (f || h || d)
+  latency seconds =
+    (window, _) = windowBytes cutoff seconds (Samples Map.empty false) (fetchMetrics stores cutoff seconds)
+    window
+  short = Threads.fork do latency 300
+  hour = Threads.fork do latency 3600
+  logs = Threads.fork do Exception.catch do fetchSamples stores cutoff errorWindow
+  result = fetchMetrics stores cutoff errorWindow
+  samples = match !logs with
+    Right value -> value
+    Left _ -> Samples Map.empty true
+  (day, missing) = windowBytes cutoff errorWindow samples result
+  Snapshot cutoff (pack [!short,!hour,day]) false missing

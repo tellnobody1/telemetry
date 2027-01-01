@@ -1,6 +1,6 @@
 # Telemetry
 
-Find recurring exceptions and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A Unison service receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
+See the most recent errors first and compare tail latency across the last 5 minutes, 1 hour and 24 hours. A Unison service receives Protobuf datagrams and publishes ten-second summaries. The PureScript dashboard subscribes to a ConnectRPC stream and receives each combined snapshot as soon as it is ready.
 
 ## Run locally
 
@@ -138,7 +138,9 @@ The dashboard rounds p99 down to whole microseconds below 1 ms, milliseconds bel
 
 The dropdown next to **p99 latency** defaults to **All**. Choose **≥ 300 ms** for yellow or red values or **≥ 3 s** for red only. If any window matches, the whole row stays visible for comparison. The filter stays active across live updates and leaves the Errors table unchanged.
 
-**Errors.** VictoriaMetrics stores count, first time and last time per active group per interval. VictoriaLogs stores bounded examples. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest sample in each window. Missing samples leave counts visible.
+**Errors.** Each row shows one service and error group, its total count over the last 24 hours and the last time a collector received it. Rows are sorted by last seen, newest first. Expand the group to see its first occurrence in that period and the latest available example. Only the 86,400-second window in the snapshot contains error groups.
+
+VictoriaMetrics stores count, first time and last time per active group per interval. VictoriaLogs stores bounded examples. In each aligned five-minute period, a collector sends an example from the first nonempty interval and the latest later example at the boundary. A drain or capacity flush can also publish a pending example. LogsQL selects the latest sample per group from the last 24 hours. Missing or delayed examples do not affect counts or last-seen times.
 
 **Cost.** Each interval holds at most 8,192 distinct timing bins and error groups combined. At capacity, new keys are dropped and a coverage warning is recorded. A saturated pending sample map flushes at 8,192 groups. Stable names keep the number of stored points tied to occupied ranges and intervals. Continually inventing names increases cost. Both stores retain 25 hours for an hour of operational margin. Physical reclamation happens later during cleanup. Queries select only the relevant metric series and time range or sample stream. A cold daily query can still read 8,640 points per series.
 

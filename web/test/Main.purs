@@ -3,10 +3,11 @@ module Test.Main (verify) where
 import Prelude
 import Connect (ServerStreamMethod(..))
 import Dashboard (LatencyFilter(..), initial, received, view)
+import Data.Array as Array
 import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
 import Data.Nullable (toMaybe)
-import Data.String (Pattern(..), contains)
+import Data.String (Pattern(..), contains, indexOf, split)
 import Effect (Effect)
 import Effect.Exception (throw)
 import Proto.Uint8Array (Uint8Array, fromArray)
@@ -44,7 +45,7 @@ verify fixture = do
         lagging = received (Just (idle { cutoffUnix = snapshot.cutoffUnix - 10.0 })) current
         missingWindows = received (Just (idle { windows = [] })) current
         incomplete = snapshot { windows = map (\w -> w
-          { errors = map (_ { count = "0", firstUnix = 0.0 }) w.errors, incomplete = true }) snapshot.windows }
+          { errors = map (_ { count = "0", firstUnix = 0.0, lastUnix = 0.0 }) w.errors, incomplete = true }) snapshot.windows }
         partial = render (received (Just incomplete) current)
         checkDuration us color label = do
           let
@@ -79,12 +80,21 @@ verify fixture = do
       check (not (contains (Pattern "validate") red || contains (Pattern "100 ms") red))
         "Red filter included yellow operation"
       check (contains (Pattern "No operations match this filter.") noMatch
-        && contains (Pattern "17 errors") noMatch && contains (Pattern "Incomplete coverage") noMatch)
+        && contains (Pattern ">17</td>") noMatch && contains (Pattern "Incomplete coverage") noMatch)
         "Expected filtered empty state with errors and coverage intact"
       check (contains (Pattern "No timings reported.") (filtered Red (received (Just idle) current)))
         "Filtered idle state should indicate no data"
       check (contains (Pattern ">1 timing</span></td>") html) "Expected plain timing count"
-      check (contains (Pattern ">1 error</summary>") html) "Expected plain error count"
+      case split (Pattern "<h2>Errors</h2>") html of
+        [ _, errors ] -> do
+          check (Array.length (split (Pattern "<summary>card") errors) == 3)
+            "Expected one card error per service"
+          check (not (contains (Pattern "5 min") errors || contains (Pattern "1 hour") errors))
+            "Unexpected latency windows in errors"
+          let position count = indexOf (Pattern (">" <> count <> "</td>")) errors
+          check (position "17" /= Nothing && position "17" < position "9007199254740993")
+            "Expected exact totals in descending last-seen order"
+        _ -> throw "Missing errors section"
       checkDuration 999.0 "fast" "999 µs"
       checkDuration 1000.0 "fast" "1 ms"
       checkDuration 299999.0 "fast" "299 ms"
@@ -96,9 +106,9 @@ verify fixture = do
       for_ [ "Live updates every 10 seconds", "2025-01-01 12:00:00 UTC", "Incomplete coverage for 1 hour."
            , "5 min", "1 hour", "24 hours", "checkout", "billing", "pay"
            , "1 s", "100 ms", "10 ms", "0 µs", "9007199254740993 timings"
-           , "1 error", "5 errors", "17 errors", "card", "Timeout"
-           , "First 2025-01-01 11:40:00 UTC", "Last 2025-01-01 11:58:00 UTC"
-           , "Example 2025-01-01 11:58:00 UTC", "&lt;request&gt; expired"
+           , "Total count", "Last 24 hours", "Last seen", "Timeout"
+           , "First seen 2025-01-01 10:00:00 UTC", ">2025-01-01 11:58:00 UTC</td>"
+           , "Example 2025-01-01 11:40:00 UTC", "&lt;request&gt; expired"
            , "charge\npay\ncheckout", "No example available."
            ] \part -> check (contains (Pattern part) html) ("Missing content " <> part)
       check (contains (Pattern "unavailable") (render (received Nothing initial))) "Failure presented as idle"
@@ -109,7 +119,8 @@ verify fixture = do
         check (contains (Pattern "stale") stale) "Missing stale warning"
         check (contains (Pattern "100 ms") stale) "Dropped last available metrics"
       check (contains (Pattern "Count unavailable") partial) "Missing count displayed as zero"
-      check (contains (Pattern "First unavailable") partial) "Missing timestamp displayed as Unix epoch"
+      check (contains (Pattern "First seen unavailable") partial) "Missing timestamp displayed as Unix epoch"
+      check (contains (Pattern ">unavailable</td>") partial) "Missing last seen displayed as Unix epoch"
       check (contains (Pattern "examples are unavailable") (render degraded)) "No example loss warning"
       check (contains (Pattern "No timings reported.") recovered) "Empty timings missing"
       check (contains (Pattern "No errors reported.") recovered) "Empty errors missing"

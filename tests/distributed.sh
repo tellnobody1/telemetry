@@ -40,8 +40,8 @@ expect_snapshot() {
          ours && $1 == "count:" && $2 == count {rows[w]++}
          ours && $1 == "p99_us:" && $2 >= p99*.95 && $2 <= p99*1.05 {timing[w]++}
          $1 == "incomplete:" && $2 == "true" {incomplete[w]=1}
-         function ok(s) {return errors[s]==1 && operations[s]==1 && rows[s]==2 && timing[s]==1 && incomplete[s]+0==gap}
-         END {exit !(!bad && ok(300) && ok(3600) && ok(86400))}
+         function ok(s, groups) {return errors[s]+0==groups && operations[s]==1 && rows[s]==1+groups && timing[s]==1 && incomplete[s]+0==gap}
+         END {exit !(!bad && ok(300,0) && ok(3600,0) && ok(86400,1))}
        ' "$dir/snapshot"; then
       echo "$1 returned $2 errors and timings, p99 near $3 us, incomplete=$4"
       return
